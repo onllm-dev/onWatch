@@ -693,7 +693,7 @@ nix develop                    # Enter a shell with go, gopls, gotools, gofumpt
 
 With [direnv](https://direnv.net/) installed, run `direnv allow` once and the devShell loads automatically on `cd`.
 
-The flake tracks `nixos-unstable` (pinned via `flake.lock`) because `go.mod` requires Go >= 1.25.7 and the `nixos-25.05` branch only ships Go 1.24. When you change `go.sum`, update the `vendorHash` in `flake.nix` by running `nix build .#onwatch` and pasting the `got: sha256-...` value from the mismatch error.
+The flake tracks `nixos-unstable` (pinned via `flake.lock`) because `go.mod` requires Go >= 1.25.7 and the `nixos-25.05` branch only ships Go 1.24. When you change `go.sum`, update the `vendorHash` in `flake.nix` by running `nix build .#onwatch` and pasting the `got: sha256-...` value from the mismatch error. Without nix installed, `tools/nix-vendor-hash.sh --write` computes it in a podman or docker container and updates `flake.nix`.
 
 ---
 
