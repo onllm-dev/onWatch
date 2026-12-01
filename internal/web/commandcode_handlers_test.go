@@ -23,7 +23,13 @@ func readStaticFile(t *testing.T, name string) string {
 	if strings.HasPrefix(name, "templates/") {
 		fsys = templatesFS
 	}
-	data, err := fsys.ReadFile(name)
+	var data []byte
+	var err error
+	if name == "static/app.js" {
+		data, err = frontendSource()
+	} else {
+		data, err = fsys.ReadFile(name)
+	}
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}

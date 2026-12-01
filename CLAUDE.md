@@ -19,7 +19,8 @@ internal/
 ├── agent/                  # Background polling agents
 ├── web/                    # Dashboard server
 │   ├── handlers.go         # API endpoints
-│   ├── static/             # Embedded JS/CSS (embed.FS)
+│   ├── frontend/           # Dashboard JS source (ES modules); edit these
+│   ├── static/             # Embedded JS/CSS (embed.FS); app.js is generated from frontend/
 │   └── templates/          # HTML templates
 ├── config/                 # Config + container detection
 └── notify/                 # Email + push notifications
@@ -72,7 +73,7 @@ On `go.sum` changes, update `vendorHash` in `flake.nix` (run `nix build .#onwatc
 3. `internal/tracker/{provider}_tracker.go`
 4. `internal/agent/{provider}_agent.go`
 5. Add to `internal/web/handlers.go` endpoints
-6. Update dashboard JS in `internal/web/static/app.js`
+6. Update dashboard JS in `internal/web/frontend/` (add a module, import it from `main.js`), then run `./app.sh --generate`; `static/app.js` is generated and committed, never edited by hand
 
 **API Docs:** See `docs/` for provider-specific setup (COPILOT_SETUP.md, CODEX_SETUP.md, ANTIGRAVITY_SETUP.md, GEMINI_SETUP.md, CURSOR_SETUP.md, KIMI_SETUP.md, GROK_SETUP.md, MOONSHOT_SETUP.md, DEEPSEEK_SETUP.md, OPENCODE_SETUP.md, OLLAMA_SETUP.md, MUSE_SETUP.md, COMMANDCODE_SETUP.md, MISTRAL_SETUP.md, ZENMUX_SETUP.md, ALIBABA_SETUP.md) and WEBHOOK_SETUP.md for outbound HTTP notifications
 

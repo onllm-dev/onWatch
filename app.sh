@@ -35,6 +35,8 @@ ${CYAN}FLAGS:${NC}
     --build,   -b                  Build production binary (macOS includes menubar support)
     --test,    -t                  Run all tests with race detection and coverage
     --smoke,   -s                  Quick validation: vet + build check + short tests
+    --generate, -g                 Rebuild internal/web/static/app.js from internal/web/frontend/
+                                   (--build, --run, --smoke and --release do this too)
     --run,     -r                  Build and run in debug mode (foreground)
     --release                      Run tests, then build release binaries
     --clean,   -c                  Remove binary, coverage files, dist/, test cache
@@ -49,6 +51,7 @@ ${CYAN}EXAMPLES:${NC}
     ./app.sh --build               # Build production binary
     ./app.sh --test                # Run full test suite
     ./app.sh --smoke               # Quick pre-commit check
+    ./app.sh --generate            # Rebuild the dashboard JS bundle after editing frontend/
     ./app.sh --clean --build --run  # Clean, rebuild, and run
     ./app.sh --deps --build --test  # Install deps, build, test
     ./app.sh --release              # Full release build (5 platforms)
@@ -59,7 +62,7 @@ ${CYAN}EXAMPLES:${NC}
 
 ${CYAN}NOTES:${NC}
     Flags can be combined. Execution order is always:
-    deps -> clean -> build -> test -> smoke -> release -> run
+    deps -> clean -> generate -> build -> test -> smoke -> release -> run
     With --docker, build/run/clean/stop operate on Docker instead of native Go.
 EOF
 }
@@ -67,6 +70,7 @@ EOF
 # --- Flag parsing ---
 DO_DEPS=false
 DO_CLEAN=false
+DO_GENERATE=false
 DO_BUILD=false
 DO_TEST=false
 DO_SMOKE=false
@@ -80,18 +84,26 @@ if [[ $# -eq 0 ]]; then
     exit 0
 fi
 
+# Build, run, smoke and release embed static/app.js, so they also set
+# DO_GENERATE and never ship a stale bundle.
 for arg in "$@"; do
     case "$arg" in
+        --generate|-g)
+            DO_GENERATE=true ;;
         --build|-b)
-            DO_BUILD=true ;;
+            DO_BUILD=true
+            DO_GENERATE=true ;;
         --test|-t)
             DO_TEST=true ;;
         --smoke|-s)
-            DO_SMOKE=true ;;
+            DO_SMOKE=true
+            DO_GENERATE=true ;;
         --run|-r)
-            DO_RUN=true ;;
+            DO_RUN=true
+            DO_GENERATE=true ;;
         --release)
-            DO_RELEASE=true ;;
+            DO_RELEASE=true
+            DO_GENERATE=true ;;
         --clean|-c)
             DO_CLEAN=true ;;
         --stop)
@@ -176,6 +188,13 @@ do_clean() {
     rm -rf "$SCRIPT_DIR/dist/"
     go clean -testcache
     success "Clean complete."
+}
+
+# static/app.js is generated from internal/web/frontend/ by esbuild (a Go tool
+# dependency) and committed, so a plain `go build` works too.
+do_generate() {
+    info "Bundling dashboard JS (go generate ./internal/web)..."
+    (cd "$SCRIPT_DIR" && go generate ./internal/web)
 }
 
 do_build() {
@@ -383,7 +402,7 @@ do_docker_clean() {
     success "Docker clean complete."
 }
 
-# --- Execute in order: deps -> clean -> build -> test -> smoke -> release -> run/stop ---
+# --- Execute in order: deps -> clean -> generate -> build -> test -> smoke -> release -> run/stop ---
 
 if $DO_DOCKER; then
     $DO_DEPS    && do_deps
@@ -397,6 +416,7 @@ if $DO_DOCKER; then
 else
     $DO_DEPS    && do_deps
     $DO_CLEAN   && do_clean
+    $DO_GENERATE && do_generate
     $DO_BUILD   && do_build
     $DO_TEST    && do_test
     $DO_SMOKE   && do_smoke

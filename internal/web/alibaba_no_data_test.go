@@ -16,7 +16,7 @@ func TestAlibabaCardBeforeFirstPollShowsNoData(t *testing.T) {
 	if err != nil {
 		t.Skip("node required")
 	}
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ assert(real.innerHTML.includes('12.5%'),'real data renders its percentage: '+rea
 // load there is nothing to keep, so the panel must explain the failed read, and
 // a later successful load must replace that message with the real cards.
 func TestAlibabaFailedReadKeepsRenderedCards(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

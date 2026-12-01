@@ -9,7 +9,7 @@ import (
 // the provider, account and range now selected. A mismatch keeps the lines and
 // marks the chart stale; the next success clears the mark.
 func TestHistoryFailureMarksMismatchedChartStale(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

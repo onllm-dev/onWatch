@@ -17,7 +17,7 @@ func TestChartSampledRangesAreContinuous(t *testing.T) {
 	if err != nil {
 		t.Skip("node required")
 	}
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

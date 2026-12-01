@@ -8,7 +8,7 @@ import (
 // with a fake DOM: a failed refresh must leave the previously rendered rows in
 // place and show a stale marker instead of blanking the panel.
 func TestZenmuxUsagePanelKeepsLastResults(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

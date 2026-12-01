@@ -19,7 +19,7 @@
           inherit version;
           src = ./.;
           subPackages = [ "cmd/onwatch" ];
-          vendorHash = "sha256-7HODI73WtMJTWwlKmiz5koSj27KMi8o/JTbyfURZMI4=";
+          vendorHash = "sha256-4gjtoVOZrgsbC89TDrRk339KNfdckzG+qsW4StEr1Ws=";
           ldflags = [
             "-s"
             "-w"

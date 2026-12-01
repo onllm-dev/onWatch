@@ -325,7 +325,7 @@ func TestZenmuxUsageUpstreamRateLimited(t *testing.T) {
 }
 
 func TestZenmuxUsageRendering(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ assert(endpoints.includes('edge'));assert(endpoints.includes('Unknown'));assert(
 }
 
 func TestZenmuxUsageModelViewAndEndpoints(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ assert.equal(zenmuxFractionPercent('0.875'),'87.5%');assert.equal(zenmuxFraction
 }
 
 func TestZenmuxUsageModelOrderAndRenderedValues(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,7 +7,7 @@ import (
 
 func readStaticAppJS(t *testing.T) string {
 	t.Helper()
-	data, err := staticFS.ReadFile("static/app.js")
+	data, err := frontendSource()
 	if err != nil {
 		t.Fatalf("read static/app.js: %v", err)
 	}

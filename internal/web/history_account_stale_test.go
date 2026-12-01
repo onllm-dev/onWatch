@@ -11,7 +11,7 @@ import (
 // still shows; otherwise the guard rejects the failure as stale and the chart
 // stays unmarked under B.
 func TestHistoryAccountSwitchFailureMarksStale(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

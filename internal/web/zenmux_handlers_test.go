@@ -178,7 +178,7 @@ func TestZenmuxDisplayModeCurrentAndAggregate(t *testing.T) {
 }
 
 func TestZenmuxCardsModeStatusAndReset(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestZenmuxSettingsSecretAndLifecycle(t *testing.T) {
 }
 
 func TestZenmuxDashboardRendersKnownAndUnknownValues(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

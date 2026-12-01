@@ -8,7 +8,7 @@ import (
 // provider: HTTP errors, error bodies and network failures must leave the last
 // chart in place, while a successful empty array still clears it.
 func TestHistoryFetchNeverBlanksChart(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

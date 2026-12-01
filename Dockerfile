@@ -1,3 +1,22 @@
+# Modules stage: downloads every module in go.mod once, for both the frontend
+# and builder stages below. The module cache is plain source with nothing
+# per-architecture, so it runs on the build host's own platform and a
+# multi-arch build does not download under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS modules
+RUN apk add --no-cache git ca-certificates
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Frontend stage: bundles internal/web/frontend into static/app.js with esbuild
+# (a go.mod tool dependency), so the image never embeds a stale committed bundle.
+# The output is plain JS, so it also runs on the build host's platform and a
+# multi-arch build does not compile esbuild under emulation.
+FROM --platform=$BUILDPLATFORM modules AS frontend
+COPY internal/web/generate.go internal/web/
+COPY internal/web/frontend internal/web/frontend
+RUN go generate ./internal/web/generate.go
+
 # Build stage: Use Alpine Linux for building
 FROM golang:1.25-alpine AS builder
 
@@ -7,14 +26,14 @@ RUN apk add --no-cache git ca-certificates
 # Set working directory
 WORKDIR /build
 
-# Copy go mod files first (for better caching)
-COPY go.mod go.sum ./
-
-# Download dependencies
-RUN go mod download
+# Dependencies come from the shared modules stage instead of a second download
+COPY --from=modules /go/pkg/mod /go/pkg/mod
 
 # Copy source code
 COPY . .
+
+# Use the freshly bundled dashboard JS, not the committed copy.
+COPY --from=frontend /build/internal/web/static/app.js internal/web/static/app.js
 
 # Build arguments for version info and target platform
 ARG VERSION=dev

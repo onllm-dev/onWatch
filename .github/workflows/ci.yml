@@ -39,6 +39,18 @@ jobs:
             exit 1
           fi
 
+      # static/app.js is generated from internal/web/frontend and committed,
+      # because go build and nix build run no generators. Fail if it is stale
+      # (or missing), so a frontend edit without a regenerated bundle cannot merge.
+      - name: Generated files are current
+        run: |
+          go generate ./internal/web
+          if [ -n "$(git status --porcelain -- internal/web/static/app.js)" ]; then
+            echo "internal/web/static/app.js is out of date. Run: ./app.sh --generate"
+            git diff --stat -- internal/web/static/app.js
+            exit 1
+          fi
+
       # Vet every shipped OS and build-tag combination from one runner, so a
       # file that only compiles on one platform cannot slip through.
       - name: go vet (all platforms)

@@ -9,7 +9,7 @@ import (
 // already on screen must be kept and the failure warned, not redrawn without
 // that account's lines.
 func TestMultiAccountChartNeverBlanks(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}

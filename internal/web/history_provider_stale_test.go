@@ -9,7 +9,7 @@ import (
 // drawn rows must be kept and marked stale, while successful empty reads still
 // clear a chart. The next successful read must drop the stale mark.
 func TestHistoryBothMergesFailedProviders(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ console.warn=()=>{};
 // with the age of the data in the tooltip, and an obsolete failure must not
 // touch the marker.
 func TestHistoryRefreshFailureKeepsStaleMark(t *testing.T) {
-	source, err := staticFS.ReadFile("static/app.js")
+	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
 	}
