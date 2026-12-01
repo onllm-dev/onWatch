@@ -1,0 +1,5 @@
+node_modules/
+
+# Re-include files the repo root .gitignore excludes globally
+!package.json
+!package-lock.json
