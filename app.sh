@@ -33,7 +33,7 @@ ${CYAN}USAGE:${NC}
 
 ${CYAN}FLAGS:${NC}
     --build,   -b                  Build production binary (macOS includes menubar support)
-    --test,    -t                  Run all tests with race detection and coverage
+    --test,    -t                  Run all tests: Go with race detection and coverage, then the dashboard JS tests
     --smoke,   -s                  Quick validation: vet + build check + short tests
     --generate, -g                 Rebuild internal/web/static/app.js from internal/web/frontend/
                                    (--build, --run, --smoke and --release do this too;
@@ -288,7 +288,29 @@ do_test() {
     # Default Go timeout (10m) is too short for ./internal/web under -race.
     # CI uses 15m; local/full-module runs need a little more headroom.
     go test -race -cover -count=1 -timeout 20m ./...
+    do_js_test
     success "All tests passed."
+}
+
+# The dashboard JS tests live in internal/web/frontend and are not Go tests.
+# vitest needs node >= 22.12; without it the Go suite still runs and only warns,
+# and the CI Frontend tests job is what enforces the JS half. The node check also
+# skips a node that does not run (e.g. a mise shim with no version selected).
+do_js_test() {
+    local frontend="$SCRIPT_DIR/internal/web/frontend"
+    local node_ok='const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1)'
+
+    if ! command -v npm &>/dev/null || ! node -e "$node_ok" 2>/dev/null; then
+        warn "Skipping the dashboard JS tests: they need npm and node >= 22.12."
+        return 0
+    fi
+
+    info "Running dashboard JS tests (vitest)..."
+    # npm ci wipes node_modules, so only run it when the lockfile is newer than the last install.
+    if [[ "$frontend/package-lock.json" -nt "$frontend/node_modules/.package-lock.json" ]]; then
+        npm --prefix "$frontend" ci
+    fi
+    npm --prefix "$frontend" test
 }
 
 do_smoke() {

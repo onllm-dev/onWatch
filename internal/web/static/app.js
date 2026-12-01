@@ -203,9 +203,13 @@
     State,
     accountOverviewCardHTML,
     fetchCodexUsage,
+    fetchHistory,
     renderAllProvidersView,
     renderCodexAccountSections,
-    renderCodexQuotaCards
+    renderCodexQuotaCards,
+    renderCyclesTable,
+    renderOverviewTable,
+    windowQuotaSampleHTML
   });
   function loadHiddenQuotas() {
     try {
