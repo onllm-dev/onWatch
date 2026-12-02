@@ -220,10 +220,17 @@ do_generate() {
         error "go generate ./internal/web failed."
         return 1
     fi
+    if ! git -C "$SCRIPT_DIR" diff --quiet HEAD -- internal/web/frontend ||
+       [[ -n "$(git -C "$SCRIPT_DIR" ls-files --others --exclude-standard -- internal/web/frontend)" ]]; then
+        cp "$backup" "$bundle"
+        rm -f "$backup"
+        error "Bundle fallback refused: frontend sources differ from HEAD, or not a git checkout."
+        return 1
+    fi
     cp "$backup" "$bundle"
     rm -f "$backup"
     warn "go generate ./internal/web failed; building with the committed internal/web/static/app.js."
-    warn "It may not include unbundled changes under internal/web/frontend/. Run ./app.sh --generate once the module cache or network is back."
+    warn "Frontend sources are unchanged. Run ./app.sh --generate once the module cache or network is back."
 }
 
 do_build() {

@@ -52,6 +52,11 @@ EOF
     # codesign is a no-op here, so a host without it behaves the same.
     printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/codesign"
     chmod +x "$WORK/bin/codesign"
+    mkdir -p "$WORK/internal/web/frontend"
+    printf '// source\n' > "$WORK/internal/web/frontend/main.js"
+    git -C "$WORK" init -q
+    git -C "$WORK" add app.sh VERSION internal/web
+    git -C "$WORK" -c user.name=Test -c user.email=test@example.invalid commit -qm fixture
 }
 
 teardown() { rm -rf "$WORK"; }
@@ -102,6 +107,28 @@ else
     pass "--generate fails when go generate fails"
 fi
 teardown
+
+# Never hide tracked, staged, deleted, or untracked frontend changes.
+for change in modified staged deleted untracked no_git; do
+    setup
+    case "$change" in
+        modified) printf '// changed\n' >> "$WORK/internal/web/frontend/main.js" ;;
+        staged) printf '// staged\n' >> "$WORK/internal/web/frontend/main.js"
+                git -C "$WORK" add internal/web/frontend/main.js ;;
+        deleted) rm "$WORK/internal/web/frontend/main.js" ;;
+        untracked) printf '// new\n' > "$WORK/internal/web/frontend/new.js" ;;
+        no_git) rm -rf "$WORK/.git" ;;
+    esac
+    if FAKE_GO_GENERATE=partial run_app --build; then
+        fail "--build accepted $change frontend changes"
+    elif [ "$(cat "$WORK/internal/web/static/app.js")" = "$BUNDLE" ] && [ ! -f "$WORK/onwatch" ] &&
+         grep -q "frontend sources differ from HEAD, or not a git checkout" "$WORK/out.log"; then
+        pass "--build rejects $change frontend changes and restores bundle"
+    else
+        fail "--build failed unsafely with $change frontend changes"
+    fi
+    teardown
+done
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"
