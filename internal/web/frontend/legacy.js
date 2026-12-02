@@ -12808,7 +12808,7 @@ const providerSettingsConfig = {
   },
   alibaba: {
     title: 'Alibaba Token Plan',
-    desc: 'Manage Alibaba Token Plan accounts. Paste the browser session cookies (Cookie header or Netscape cookies.txt) from the Alibaba Cloud Model Studio console. Cookies expire, so re-paste them when polling reports an expired session.',
+    desc: 'Manage Alibaba Token Plan accounts. Paste login_aliyunid_ticket=... from the Alibaba Cloud Model Studio console (that cookie alone is enough), or a full Cookie header or Netscape cookies.txt. It is your full browser session, so treat it like a password. Cookies expire, so re-paste them when polling reports an expired session.',
     fields: [],
     hasAccountManagement: true,
   },
@@ -13226,7 +13226,7 @@ async function openProviderSettingsModal(providerKey) {
     accountsHTML += '<div id="alibaba-add-form" hidden style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-inset)">';
     accountsHTML += '<div class="settings-fields">';
     accountsHTML += '<div class="settings-field"><label for="alibaba-new-name">Account Name</label><input type="text" id="alibaba-new-name" class="settings-input" placeholder="e.g. work, personal" /></div>';
-    accountsHTML += '<div class="settings-field"><label for="alibaba-new-key">Session Cookies</label><textarea id="alibaba-new-key" class="settings-input" rows="4" placeholder="Paste the Cookie header value or a Netscape cookies.txt export" autocomplete="off" spellcheck="false"></textarea></div>';
+    accountsHTML += '<div class="settings-field"><label for="alibaba-new-key">Session Cookies</label><textarea id="alibaba-new-key" class="settings-input" rows="4" placeholder="login_aliyunid_ticket=... (alone is enough), or a full Cookie header or Netscape cookies.txt export" autocomplete="off" spellcheck="false"></textarea></div>';
     accountsHTML += '<div class="settings-field"><label for="alibaba-new-region">Region</label><input type="text" id="alibaba-new-region" class="settings-input" value="ap-southeast-1" placeholder="ap-southeast-1" autocomplete="off" /></div>';
     accountsHTML += '</div>';
     accountsHTML += '<div style="display:flex;gap:8px;margin-top:8px">';
