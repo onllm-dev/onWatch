@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"testing"
 	"time"
 	"unicode/utf8"
 )
@@ -52,6 +53,12 @@ var (
 	// requests to an API key or another provider, so a starter turn would be
 	// billed there and would not start the subscription's five-hour session.
 	ErrAnthropicStarterNotSubscription = errors.New("anthropic starter: Claude Code is set up to use an API key or another provider, so the turn would not start your subscription session")
+	// ErrAnthropicStarterTestGuard means a test binary tried to run a Claude
+	// Code CLI it discovered on its own. Under `go test` only a CLI named by
+	// ANTHROPIC_STARTER_CLI_PATH (a fake) may run: the developer's real
+	// Claude Code would spend real quota and could rotate the real OAuth
+	// token, logging the user out.
+	ErrAnthropicStarterTestGuard = errors.New("anthropic starter: under go test only a CLI named by ANTHROPIC_STARTER_CLI_PATH may run")
 )
 
 // AnthropicStarterModel returns the model used for the starter turn,
@@ -560,10 +567,21 @@ type AnthropicStarter struct {
 	workDir       func() string
 }
 
+// resolveStarterCLIPath is ResolveClaudeCLIPath with the test-binary guard:
+// under `go test` (testing.Testing) a CLI is only run when
+// ANTHROPIC_STARTER_CLI_PATH names it, never one found on PATH or in an
+// install location.
+func resolveStarterCLIPath() (string, error) {
+	if testing.Testing() && strings.TrimSpace(os.Getenv("ANTHROPIC_STARTER_CLI_PATH")) == "" {
+		return "", ErrAnthropicStarterTestGuard
+	}
+	return ResolveClaudeCLIPath()
+}
+
 // NewAnthropicStarter returns a starter that runs the real Claude Code CLI.
 func NewAnthropicStarter() *AnthropicStarter {
 	return &AnthropicStarter{
-		resolve:       ResolveClaudeCLIPath,
+		resolve:       resolveStarterCLIPath,
 		run:           runAnthropicStarterCLI,
 		model:         AnthropicStarterModel,
 		settingsFiles: claudeSettingsFiles,

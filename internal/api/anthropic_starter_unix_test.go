@@ -40,6 +40,34 @@ func fakeClaudeScript(t *testing.T, body string, code int) (bin, record string) 
 	return bin, record
 }
 
+// Under `go test`, the starter never runs a claude it found on PATH or in an
+// install location: that would be the developer's real Claude Code, whose turn
+// spends real quota and can rotate the real OAuth token. Only a CLI named by
+// ANTHROPIC_STARTER_CLI_PATH (a fake) runs.
+func TestAnthropicStarterPing_TestBinaryNeverRunsDiscoveredCLI(t *testing.T) {
+	bin, record := fakeClaudeScript(t, `{"type":"result","subtype":"success","is_error":false,"result":"Session started"}`, 0)
+	t.Setenv("ANTHROPIC_STARTER_CLI_PATH", "")
+	// The fake comes first on PATH; the system folders give it sh tools.
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
+
+	err := isolatedStarter(t).Ping(context.Background())
+	if !errors.Is(err, ErrAnthropicStarterTestGuard) {
+		t.Fatalf("err = %v, want ErrAnthropicStarterTestGuard", err)
+	}
+	if _, statErr := os.Stat(record); !os.IsNotExist(statErr) {
+		t.Fatalf("the claude found on PATH ran under go test (record: %v)", statErr)
+	}
+
+	// Named explicitly, the same fake runs.
+	t.Setenv("ANTHROPIC_STARTER_CLI_PATH", bin)
+	if err := isolatedStarter(t).Ping(context.Background()); err != nil {
+		t.Fatalf("explicit fake CLI: %v", err)
+	}
+	if _, statErr := os.Stat(record); statErr != nil {
+		t.Fatalf("explicit fake CLI did not run: %v", statErr)
+	}
+}
+
 // Runs the real exec path against a fake CLI.
 func TestAnthropicStarterPing_RealProcess(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-leak")
