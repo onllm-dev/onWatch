@@ -254,6 +254,10 @@ jobs:
         if: runner.os != 'Windows'
         run: bash tests/test_app_sh.sh
 
+      - name: Test tools/nix-vendor-hash.sh
+        if: runner.os != 'Windows'
+        run: bash tests/test_nix_vendor_hash.sh
+
       # 5.1 is what ships with Windows and what `irm ... | iex` runs, and it is
       # the host where redirected native stderr under ErrorActionPreference=Stop
       # becomes a terminating NativeCommandError. 7 keeps the script honest for
