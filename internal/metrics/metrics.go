@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/onllm-dev/onwatch/v2/internal/api"
 	"github.com/onllm-dev/onwatch/v2/internal/store"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -419,7 +420,14 @@ func (m *Metrics) scrapeOpenCode(s *store.Store, staleThreshold time.Duration) {
 		m.scrapeErrorsTotal.WithLabelValues(method, "query_failed").Inc()
 		return
 	}
-	if snap == nil || snap.CapturedAt.IsZero() || len(snap.Quotas) == 0 {
+	m.recordOpenCode(snap, staleThreshold)
+}
+
+// recordOpenCode exports one OpenCode snapshot. A snapshot with no quotas
+// still proves a poll succeeded, so its last-cycle age is recorded either way.
+func (m *Metrics) recordOpenCode(snap *api.OpenCodeSnapshot, staleThreshold time.Duration) {
+	const method = "opencode"
+	if snap == nil || snap.CapturedAt.IsZero() {
 		return
 	}
 	m.recordLastCycleAge(method, defaultAccountID, snap.CapturedAt, staleThreshold)

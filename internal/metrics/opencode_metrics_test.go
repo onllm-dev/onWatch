@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -77,5 +78,87 @@ func TestScrapeOpenCode_WindowsStatusAndFreshness(t *testing.T) {
 		hasGaugeMetric(f, "onwatch_quota_blocked", labels("monthly")) ||
 		hasGaugeMetric(f, "onwatch_quota_reset_timestamp_seconds", labels("five_hour")) {
 		t.Fatal("removed window/reset must not retain stale series")
+	}
+}
+
+// A quota with a NaN, infinite or negative utilization, or no name, exports
+// no series, while the valid quotas beside it still do.
+func TestRecordOpenCode_SkipsInvalidQuotas(t *testing.T) {
+	m := New()
+	now := time.Now().UTC()
+	m.recordOpenCode(&api.OpenCodeSnapshot{
+		CapturedAt: now,
+		Quotas: []api.OpenCodeQuota{
+			{Name: "five_hour", Utilization: math.NaN(), Status: "ok"},
+			{Name: "weekly", Utilization: math.Inf(1), Status: "ok"},
+			{Name: "monthly", Utilization: -1, Status: "ok"},
+			{Name: "", Utilization: 10, Status: "ok"},
+			{Name: "rolling", Utilization: 40, Status: "ok"},
+		},
+	}, 2*time.Minute)
+	f, err := m.Gather().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, window := range []string{"five_hour", "weekly", "monthly", ""} {
+		labels := map[string]string{"provider": "opencode", "quota_type": window, "account_id": "default"}
+		for _, name := range []string{"onwatch_quota_utilization_percent", "onwatch_quota_blocked", "onwatch_quota_reset_timestamp_seconds"} {
+			if hasGaugeMetric(f, name, labels) {
+				t.Errorf("%s exported for invalid quota %q", name, window)
+			}
+		}
+	}
+	assertGaugeValue(t, f, "onwatch_quota_utilization_percent",
+		map[string]string{"provider": "opencode", "quota_type": "rolling", "account_id": "default"}, 40)
+}
+
+// A snapshot that carries no quotas still proves the agent polled, so the
+// last-cycle age and health are exported.
+func TestScrapeOpenCode_EmptyQuotasStillRecordsAge(t *testing.T) {
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.InsertOpenCodeSnapshot(&api.OpenCodeSnapshot{CapturedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	m := New()
+	m.Scrape(s, 2*time.Minute)
+	f, err := m.Gather().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := map[string]string{"provider": "opencode", "account_id": "default"}
+	assertGaugeValue(t, f, "onwatch_agent_healthy", health, 1)
+	if !hasGaugeMetric(f, "onwatch_agent_last_cycle_age_seconds", health) {
+		t.Fatal("no last-cycle age for a snapshot without quotas")
+	}
+	if hasGaugeMetric(f, "onwatch_quota_utilization_percent", map[string]string{"provider": "opencode", "quota_type": "five_hour", "account_id": "default"}) {
+		t.Fatal("a quota series appeared for a snapshot without quotas")
+	}
+}
+
+// A store query that fails counts one OpenCode query_failed scrape error per
+// scrape and exports nothing for OpenCode.
+func TestScrapeOpenCode_QueryFailureCounts(t *testing.T) {
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close() // every query now fails
+	m := New()
+	m.Scrape(s, 2*time.Minute)
+	m.Scrape(s, 2*time.Minute)
+	f, err := m.Gather().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metric := findMetric(t, f, "onwatch_scrape_errors_total", map[string]string{"provider": "opencode", "error_type": "query_failed"})
+	if got := metric.GetCounter().GetValue(); got != 2 {
+		t.Fatalf("opencode query_failed = %v, want 2", got)
+	}
+	if hasGaugeMetric(f, "onwatch_agent_healthy", map[string]string{"provider": "opencode", "account_id": "default"}) {
+		t.Fatal("health exported although the query failed")
 	}
 }
