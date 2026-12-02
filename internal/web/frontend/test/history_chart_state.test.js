@@ -3,12 +3,12 @@
 // never redrawn without that account's lines.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  State,
   addElement,
   existingChart,
   fetchHistory,
   quietWarnings,
   resetDashboard,
+  State,
   stubChart,
   stubFetch,
 } from './dashboard.js';

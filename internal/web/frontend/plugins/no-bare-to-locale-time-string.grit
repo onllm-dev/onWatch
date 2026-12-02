@@ -1,0 +1,12 @@
+// Bans the zero-argument toLocaleTimeString(): it formats in the browser's timezone, not the dashboard's.
+// A call that passes a locale and options is explicit about its timezone and is allowed. Suppress one with
+// `biome-ignore lint/plugin: <reason>` on the line above.
+or {
+    `$d.toLocaleTimeString()`,
+    `$d?.toLocaleTimeString()`
+} as $call where {
+    register_diagnostic(
+        span = $call,
+        message = "pass a locale and options (with timeZone), or use the timezone-aware formatters"
+    )
+}

@@ -40,25 +40,21 @@ func TestAppJS_TimezoneSettingsPopulateBeforeLoad(t *testing.T) {
 	}
 }
 
+// The async declaration is enforced by the Biome plugin in internal/web/frontend/plugins/.
 func TestAppJS_TimezoneDashboardUsesPersistedTimezoneBeforeRender(t *testing.T) {
 	t.Parallel()
 
 	appJS := readStaticAppJS(t)
-	if !strings.Contains(appJS, "async function initTimezoneBadge()") {
-		t.Fatal("initTimezoneBadge must be async so dashboard startup can await persisted timezone loading")
-	}
 	if !strings.Contains(appJS, "await initTimezoneBadge();") {
 		t.Fatal("dashboard initialization must await initTimezoneBadge before initial data fetch")
 	}
 }
 
+// The bare toLocaleTimeString() ban is enforced by the Biome plugin in internal/web/frontend/plugins/.
 func TestAppJS_TimezoneAwareDashboardTimestamps(t *testing.T) {
 	t.Parallel()
 
 	appJS := readStaticAppJS(t)
-	if strings.Contains(appJS, "new Date().toLocaleTimeString()") {
-		t.Fatal("dashboard last-updated text must use a timezone-aware formatter, not raw toLocaleTimeString")
-	}
 	if !strings.Contains(appJS, "function formatResetTime(") {
 		t.Fatal("reset labels must use a dedicated formatter that includes the effective timezone")
 	}

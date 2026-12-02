@@ -1,0 +1,60 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+
+  "files": {
+    // The dashboard JS only: legacy.js, main.js, the vitest config and the
+    // tests, never node_modules or the generated bundle.
+    "includes": ["**/*.js", "**/*.mjs", "!**/node_modules"]
+  },
+
+  "formatter": {
+    // These repeat .editorconfig at the repo root, which a Biome run from this
+    // folder cannot see (it loads only the .editorconfig at its own root or
+    // below); editors read that file.
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 110,
+    "lineEnding": "lf"
+  },
+
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single"
+    }
+  },
+
+  "linter": {
+    "enabled": true,
+    "rules": {
+      // The `test` domain is on by itself: Biome sees vitest in package.json and
+      // adds its rules (no focused or skipped tests, no exports or duplicate
+      // hooks in tests). noSkippedTests is in that domain but not recommended,
+      // and focused or skipped tests drop coverage silently, so both are errors
+      // here rather than warnings that a lint run passes over.
+      "preset": "recommended",
+      "suspicious": {
+        "noFocusedTests": "error",
+        "noSkippedTests": "error"
+      }
+    }
+  },
+
+  "plugins": ["./plugins/no-bare-to-locale-time-string.grit", "./plugins/init-timezone-badge-async.grit"],
+
+  "overrides": [
+    {
+      // legacy.js is some 15k lines of unmigrated dashboard code. Formatting it
+      // would bury the diff and conflict with open branches. Its style is
+      // the project's - 2 spaces, LF - apart from a few tab-indented lines,
+      // and a first pass would still churn all of it. The formatter is
+      // turned on per module as legacy.js is split up, so it gets only the
+      // plugins.
+      "includes": ["legacy.js"],
+      "formatter": { "enabled": false },
+      "assist": { "enabled": false },
+      "linter": {
+        "rules": { "preset": "none" }
+      }
+    }
+  ]
+}

@@ -101,8 +101,8 @@ describe('quota detail modal', () => {
     expect(document.getElementById('detail-modal').hidden).toBe(false);
     expect(document.getElementById('modal-title').textContent).toBe('Gemini Pro');
     const urls = fetch.mock.calls.map(([url]) => String(url));
-    expect(urls.some(u => u.includes('/api/history?') && u.includes('provider=gemini'))).toBe(true);
-    expect(urls.some(u => u.includes('provider=antigravity'))).toBe(false);
+    expect(urls.some((u) => u.includes('/api/history?') && u.includes('provider=gemini'))).toBe(true);
+    expect(urls.some((u) => u.includes('provider=antigravity'))).toBe(false);
   });
 
   it('closes by setting hidden and hands focus back to the opener', () => {
@@ -117,7 +117,8 @@ describe('quota detail modal', () => {
   });
 
   it('returns focus to the re-rendered card when auto-refresh replaced the opener', () => {
-    const markup = '<article class="quota-card" data-quota="premium_requests" data-provider="copilot" tabindex="0">card</article>';
+    const markup =
+      '<article class="quota-card" data-quota="premium_requests" data-provider="copilot" tabindex="0">card</article>';
     const grid = document.createElement('div');
     grid.innerHTML = markup;
     document.body.append(grid);
@@ -140,8 +141,9 @@ describe('quota detail modal', () => {
     const modal = document.getElementById('detail-modal');
     showDetailModal(modal);
 
-    grid.innerHTML = '<article data-quota="weekly" data-provider="anthropic" tabindex="0">anthropic</article>'
-      + '<article data-quota="weekly" data-provider="codex" tabindex="0">codex</article>';
+    grid.innerHTML =
+      '<article data-quota="weekly" data-provider="anthropic" tabindex="0">anthropic</article>' +
+      '<article data-quota="weekly" data-provider="codex" tabindex="0">codex</article>';
     closeModal();
 
     expect(document.activeElement).toBe(grid.lastElementChild);

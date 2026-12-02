@@ -163,10 +163,10 @@ jobs:
       - name: Test
         run: su tester -s /bin/sh -c "export PATH=/usr/local/go/bin:\$PATH; cd '$GITHUB_WORKSPACE' && go test -timeout 15m -count=1 ./..."
 
-  # The dashboard JS tests (vitest + happy-dom) are plain JS on node, so one
-  # Linux runner is enough: they behave the same everywhere, and nothing here
-  # needs musl or busybox. Node is never needed to build - esbuild is a Go tool
-  # dependency - so this is the only job that installs it.
+  # The dashboard JS lints and tests (biome, vitest + happy-dom) as plain JS on
+  # node, so one Linux runner is enough: they behave the same everywhere, and
+  # nothing here needs musl or busybox. Node is never needed to build - esbuild is
+  # a Go tool dependency - so this is the only job that installs it.
   frontend:
     runs-on: ubuntu-latest
     name: Frontend tests
@@ -185,6 +185,10 @@ jobs:
       - name: Install
         working-directory: internal/web/frontend
         run: npm ci --ignore-scripts
+
+      - name: Lint
+        working-directory: internal/web/frontend
+        run: npm run lint
 
       - name: Test
         working-directory: internal/web/frontend

@@ -5,7 +5,6 @@
 // keeps its stale mark, with the age of the retained data in the tooltip.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  State,
   addElement,
   chartControls,
   chartStaleMark,
@@ -14,6 +13,7 @@ import {
   markHistoryFailureStale,
   quietWarnings,
   resetDashboard,
+  State,
   stubChart,
   stubFetch,
 } from './dashboard.js';
@@ -130,9 +130,7 @@ describe('history refresh failure on the current selection', () => {
     // A different range keeps the mismatch context plus the age.
     stubFetch(failed);
     await fetchHistory('7d');
-    expect(mark.getAttribute('title')).toBe(
-      'Showing 24h data - 7d failed to load (last updated 12m ago)',
-    );
+    expect(mark.getAttribute('title')).toBe('Showing 24h data - 7d failed to load (last updated 12m ago)');
 
     // A success on the current selection clears it.
     stubFetch(history([row]));

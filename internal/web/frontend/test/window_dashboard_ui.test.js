@@ -31,7 +31,9 @@ function quotas(provider) {
     { name: 'weekly', value: 19.01, limit: 35, percent: 54.31, format: 'credits', resetsAt: AT },
     { name: 'monthly', value: 18.99, limit: 69.98, percent: 27.14, format: 'currency', resetsAt: AT },
   ];
-  if (provider === 'opencode') list.forEach((q) => (q.format = 'percent'));
+  if (provider === 'opencode') {
+    for (const q of list) q.format = 'percent';
+  }
   return list;
 }
 

@@ -1,0 +1,9 @@
+// Guards that initTimezoneBadge() stays async: dashboard startup awaits it so the saved timezone lands before
+// the first render. It matches anywhere, so a test that names a function initTimezoneBadge() is held to it too.
+`function initTimezoneBadge($args) { $body }` as $f where {
+    $f <: not within `async function initTimezoneBadge($_) { $_ }`,
+    register_diagnostic(
+        span = $f,
+        message = "initTimezoneBadge must be async: dashboard startup awaits it before the first data fetch, so a non-async version would silently stop the saved timezone loading before the first render"
+    )
+}
