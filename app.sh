@@ -36,7 +36,8 @@ ${CYAN}FLAGS:${NC}
     --test,    -t                  Run all tests with race detection and coverage
     --smoke,   -s                  Quick validation: vet + build check + short tests
     --generate, -g                 Rebuild internal/web/static/app.js from internal/web/frontend/
-                                   (--build, --run, --smoke and --release do this too)
+                                   (--build, --run, --smoke and --release do this too;
+                                   build, run and smoke fall back to the committed bundle if it fails)
     --run,     -r                  Build and run in debug mode (foreground)
     --release                      Run tests, then build release binaries
     --clean,   -c                  Remove binary, coverage files, dist/, test cache
@@ -71,6 +72,9 @@ EOF
 DO_DEPS=false
 DO_CLEAN=false
 DO_GENERATE=false
+# GENERATE_REQUIRED: only an explicit --generate or --release must regenerate
+# the bundle. Build, run and smoke fall back to the committed one.
+GENERATE_REQUIRED=false
 DO_BUILD=false
 DO_TEST=false
 DO_SMOKE=false
@@ -89,7 +93,8 @@ fi
 for arg in "$@"; do
     case "$arg" in
         --generate|-g)
-            DO_GENERATE=true ;;
+            DO_GENERATE=true
+            GENERATE_REQUIRED=true ;;
         --build|-b)
             DO_BUILD=true
             DO_GENERATE=true ;;
@@ -103,7 +108,8 @@ for arg in "$@"; do
             DO_GENERATE=true ;;
         --release)
             DO_RELEASE=true
-            DO_GENERATE=true ;;
+            DO_GENERATE=true
+            GENERATE_REQUIRED=true ;;
         --clean|-c)
             DO_CLEAN=true ;;
         --stop)
@@ -192,9 +198,32 @@ do_clean() {
 
 # static/app.js is generated from internal/web/frontend/ by esbuild (a Go tool
 # dependency) and committed, so a plain `go build` works too.
+#
+# When regenerating fails (offline with an empty module cache, say) and the
+# bundle was only needed for a build, run or smoke check, the committed
+# static/app.js is used instead, restored first in case esbuild left it half
+# written. An explicit --generate or --release still fails.
 do_generate() {
     info "Bundling dashboard JS (go generate ./internal/web)..."
-    (cd "$SCRIPT_DIR" && go generate ./internal/web)
+    local bundle="$SCRIPT_DIR/internal/web/static/app.js"
+    local backup=""
+    if [[ -f "$bundle" ]]; then
+        backup=$(mktemp)
+        cp "$bundle" "$backup"
+    fi
+    if (cd "$SCRIPT_DIR" && go generate ./internal/web); then
+        [[ -n "$backup" ]] && rm -f "$backup"
+        return 0
+    fi
+    if $GENERATE_REQUIRED || [[ -z "$backup" ]]; then
+        [[ -n "$backup" ]] && { cp "$backup" "$bundle"; rm -f "$backup"; }
+        error "go generate ./internal/web failed."
+        return 1
+    fi
+    cp "$backup" "$bundle"
+    rm -f "$backup"
+    warn "go generate ./internal/web failed; building with the committed internal/web/static/app.js."
+    warn "It may not include unbundled changes under internal/web/frontend/. Run ./app.sh --generate once the module cache or network is back."
 }
 
 do_build() {

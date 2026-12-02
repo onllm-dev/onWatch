@@ -250,6 +250,10 @@ jobs:
         if: runner.os != 'Windows'
         run: bash tests/test_install.sh
 
+      - name: Test app.sh
+        if: runner.os != 'Windows'
+        run: bash tests/test_app_sh.sh
+
       # 5.1 is what ships with Windows and what `irm ... | iex` runs, and it is
       # the host where redirected native stderr under ErrorActionPreference=Stop
       # becomes a terminating NativeCommandError. 7 keeps the script honest for
