@@ -110,25 +110,38 @@ func rotatedTokenAgent(t *testing.T, storage *fakeAnthropicStorage, ok map[strin
 // stored access token rather than spend the stored refresh token: refreshing
 // would rotate Claude Code's brand-new session for nothing.
 func TestAnthropicAgent_RateLimitUsesNewerStoredTokenInsteadOfRefreshing(t *testing.T) {
-	storage := &fakeAnthropicStorage{access: "access-1", refresh: "refresh-1"}
-	var rotated atomic.Bool
-	a, sent := rotatedTokenAgent(t, storage, map[string]bool{"access-2": true}, func() {
-		if rotated.CompareAndSwap(false, true) {
-			storage.set("access-2", "refresh-2")
-		}
-	})
+	for _, disabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "claude_running", true: "auto_refresh_disabled"}[disabled], func(t *testing.T) {
+			storage := &fakeAnthropicStorage{access: "access-1", refresh: "refresh-1"}
+			var rotated atomic.Bool
+			a, sent := rotatedTokenAgent(t, storage, map[string]bool{"access-2": true}, func() {
+				if rotated.CompareAndSwap(false, true) {
+					storage.set("access-2", "refresh-2")
+				}
+			})
 
-	a.poll(context.Background())
+			a.isClaudeCodeRunning = func() bool { return !disabled }
+			if disabled {
+				if err := a.store.SetSetting(store.SettingAutoRefreshTokens, "false"); err != nil {
+					t.Fatal(err)
+				}
+				if a.autoRefreshAllowed() {
+					t.Fatal("auto refresh still enabled")
+				}
+			}
+			a.poll(context.Background())
 
-	if len(*sent) != 0 {
-		t.Fatalf("OAuth refresh sent %v, want none: storage already held a newer token", *sent)
-	}
-	if a.lastToken != "access-2" {
-		t.Fatalf("lastToken = %q, want the stored access-2", a.lastToken)
-	}
-	latest, err := a.store.QueryLatestAnthropic()
-	if err != nil || latest == nil {
-		t.Fatalf("no snapshot stored after the retry with the stored token (err %v)", err)
+			if len(*sent) != 0 {
+				t.Fatalf("OAuth refresh sent %v, want none: storage already held a newer token", *sent)
+			}
+			if a.lastToken != "access-2" {
+				t.Fatalf("lastToken = %q, want the stored access-2", a.lastToken)
+			}
+			latest, err := a.store.QueryLatestAnthropic()
+			if err != nil || latest == nil {
+				t.Fatalf("no snapshot stored after the retry with the stored token (err %v)", err)
+			}
+		})
 	}
 }
 

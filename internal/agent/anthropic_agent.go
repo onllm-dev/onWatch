@@ -844,16 +844,6 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 					"fail_count", a.rateLimitFailCount)
 			}
 
-			// Try to refresh token to get fresh rate limit window.
-			// Skip if Claude Code is running - refreshing burns CC's token.
-			if !a.autoRefreshAllowed() {
-				a.logger.Debug("Skipping 429 bypass refresh - auto_refresh_tokens disabled")
-				return
-			}
-			if a.claudeCodeRunning() {
-				a.logger.Debug("Claude Code running, skipping 429 bypass refresh")
-				return
-			}
 			if a.credsRefresh != nil {
 				// creds is read from storage now, never from memory: Claude
 				// Code (for example the auto-starter's `claude -p` turn) may
@@ -876,6 +866,16 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 							return
 						}
 						goto processResponse
+					}
+					// Reusing a stored access token above spends no refresh token.
+					// Only an OAuth refresh needs these safety guards.
+					if !a.autoRefreshAllowed() {
+						a.logger.Debug("Skipping 429 bypass refresh - auto_refresh_tokens disabled")
+						return
+					}
+					if a.claudeCodeRunning() {
+						a.logger.Debug("Claude Code running, skipping 429 bypass refresh")
+						return
 					}
 					newTokens, refreshErr := api.RefreshAnthropicToken(ctx, creds.RefreshToken)
 					if refreshErr != nil {
