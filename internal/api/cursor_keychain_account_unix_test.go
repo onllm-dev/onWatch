@@ -745,11 +745,105 @@ func TestWriteCursorCredentials_KeychainCLIWriteFailsIsNotMasked(t *testing.T) {
 		t.Fatalf("after the flush: err = %v, writes = %v; want no further writes", err, *writes)
 	}
 
-	// Every write failing is still a failed save.
+	// Every write failing is still a failed save, but the new pair is kept:
+	// r2 is already spent, so it is the only way back. Once the Keychain
+	// accepts writes, the next detection saves it to both accounts.
 	failing[username] = true
 	failing[cursorCLIKeychainAccount] = true
 	if err := writeCursorCredentials("a3", "r3", CursorSourceKeychain, "r2"); err == nil || errors.Is(err, errCursorKeychainSavePartial) {
 		t.Fatalf("every write failed: err = %v, want a full failure", err)
+	}
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r2"); !errors.Is(err, errCursorKeychainWritesPending) {
+		t.Fatalf("check after a full failure: err = %v, want errCursorKeychainWritesPending", err)
+	}
+	delete(failing, username)
+	delete(failing, cursorCLIKeychainAccount)
+	readCursorKeychainAuth(slog.Default())
+	for _, account := range []string{username, cursorCLIKeychainAccount} {
+		if got := items["cursor-refresh-token|"+account]; got != "r3" {
+			t.Fatalf("%s refresh token = %q after recovery, want r3", account, got)
+		}
+		if got := items["cursor-access-token|"+account]; got != "a3" {
+			t.Fatalf("%s access token = %q after recovery, want a3", account, got)
+		}
+	}
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r3"); err != nil {
+		t.Fatalf("check after recovery: %v", err)
+	}
+}
+
+// A Cursor Desktop (SQLite) refresh can spend a refresh token the Cursor CLI
+// also holds under cursor-user. When writing the new pair there fails, the
+// SQLite save still counts (that store holds the new pair), but the write is
+// queued: no further refresh runs until it lands, and the next detection
+// writes the pair once the Keychain accepts it.
+func TestWriteCursorCredentials_SQLiteRefreshQueuesFailedCLIWrite(t *testing.T) {
+	prevTestMode := cursorTestMode.Load()
+	SetCursorTestMode(false)
+	t.Cleanup(func() { SetCursorTestMode(prevTestMode) })
+	dbPath := newCursorStateDB(t)
+	setCursorStateValue(t, dbPath, "cursorAuth/accessToken", createTestJWT("auth0|shared", 1700000000))
+	setCursorStateValue(t, dbPath, "cursorAuth/refreshToken", "shared-refresh")
+	items := map[string]string{
+		"cursor-access-token|cursor-user":  createTestJWT("auth0|shared", 1700000000),
+		"cursor-refresh-token|cursor-user": "shared-refresh",
+	}
+	stubCursorMacKeychain(t, items)
+	failing := map[string]bool{cursorCLIKeychainAccount: true}
+	stubCursorKeychainWrites(t, items, failing)
+
+	if err := cursorCredentialsWritable(CursorSourceSQLite, "shared-refresh"); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	newJWT := createTestJWT("auth0|shared", 1800000500)
+	if err := writeCursorCredentials(newJWT, "r2", CursorSourceSQLite, "shared-refresh"); err != nil {
+		t.Fatalf("SQLite save: %v", err)
+	}
+	if got := getCursorStateValue(t, dbPath, "cursorAuth/refreshToken"); got != "r2" {
+		t.Fatalf("SQLite refresh = %q, want r2", got)
+	}
+	if err := cursorCredentialsWritable(CursorSourceSQLite, "r2"); !errors.Is(err, errCursorKeychainWritesPending) {
+		t.Fatalf("SQLite check with a pending Keychain write: err = %v, want errCursorKeychainWritesPending", err)
+	}
+
+	delete(failing, cursorCLIKeychainAccount)
+	readCursorKeychainAuth(slog.Default())
+	if got := items["cursor-refresh-token|cursor-user"]; got != "r2" {
+		t.Fatalf("cursor-user refresh token = %q after recovery, want r2", got)
+	}
+	if got := items["cursor-access-token|cursor-user"]; got != newJWT {
+		t.Fatal("cursor-user access token not recovered")
+	}
+	if err := cursorCredentialsWritable(CursorSourceSQLite, "r2"); err != nil {
+		t.Fatalf("SQLite check after recovery: %v", err)
+	}
+}
+
+// The SQLite pre-refresh check remembers which Keychain accounts hold the
+// session, so an account that cannot be read at save time still gets the
+// new pair (and is queued if that write fails).
+func TestWriteCursorCredentials_SQLiteRefreshUnreadableCLIAccountGetsPair(t *testing.T) {
+	prevTestMode := cursorTestMode.Load()
+	SetCursorTestMode(false)
+	t.Cleanup(func() { SetCursorTestMode(prevTestMode) })
+	dbPath := newCursorStateDB(t)
+	setCursorStateValue(t, dbPath, "cursorAuth/accessToken", createTestJWT("auth0|shared", 1700000000))
+	setCursorStateValue(t, dbPath, "cursorAuth/refreshToken", "shared-refresh")
+	items := map[string]string{"cursor-refresh-token|cursor-user": "shared-refresh"}
+	stubCursorMacKeychain(t, items)
+	if err := cursorCredentialsWritable(CursorSourceSQLite, "shared-refresh"); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	cursorMacKeychainLookup = func(string, string) (string, error) {
+		return "", errors.New("security: User interaction is not allowed.")
+	}
+	writes := stubCursorKeychainWrites(t, items, nil)
+	if err := writeCursorCredentials("a2", "r2", CursorSourceSQLite, "shared-refresh"); err != nil {
+		t.Fatalf("SQLite save: %v", err)
+	}
+	want := []string{"cursor-user/cursor-refresh-token", "cursor-user/cursor-access-token"}
+	if !reflect.DeepEqual(*writes, want) {
+		t.Fatalf("writes = %v, want %v", *writes, want)
 	}
 }
 

@@ -360,7 +360,17 @@ func cursorCredentialsWritable(source, refreshToken string) error {
 		if _, err := os.Stat(dbPath); err != nil {
 			return err
 		}
-		return cursorSQLiteValuesWritable(dbPath)
+		if err := cursorSQLiteValuesWritable(dbPath); err != nil {
+			return err
+		}
+		if cursorKeychainGOOS == "darwin" {
+			if err := flushCursorKeychainPendingWrites(); err != nil {
+				return err
+			}
+			accounts, _ := cursorMacKeychainAccountsHolding(refreshToken)
+			rememberCursorKeychainHolders(refreshToken, accounts)
+		}
+		return nil
 	case CursorSourceKeychain:
 		if cursorKeychainGOOS != "darwin" && cursorKeychainGOOS != "linux" {
 			return os.ErrNotExist
@@ -444,16 +454,24 @@ func writeCursorCredentials(accessToken, refreshToken, source, previousRefreshTo
 		// still hold the session whose refresh token was just consumed. Update
 		// it only when it is exactly the same session; never create it. A
 		// failure here is not fatal: the source store already holds the new
-		// tokens, and a stale copy later becomes read-only (H1).
+		// tokens. Failed macOS copies are queued before another refresh is allowed.
 		if cursorKeychainGOOS != "darwin" && cursorKeychainGOOS != "linux" {
 			return nil
 		}
 		if cursorKeychainGOOS == "darwin" {
-			// Look at each Keychain account directly: the copy of this
-			// session may sit under either one.
-			accounts, _ := cursorMacKeychainAccountsHolding(previousRefreshToken)
+			accounts := cursorKeychainSaveTargets(previousRefreshToken)
+			var failed []string
 			for _, account := range accounts {
-				_ = writeKeychainTokens(accessToken, refreshToken, account)
+				if err := writeKeychainTokens(accessToken, refreshToken, account); err != nil {
+					failed = append(failed, account)
+				}
+			}
+			if len(failed) > 0 {
+				setCursorKeychainPendingWrite(&cursorKeychainPendingWrite{
+					accessToken: accessToken, refreshToken: refreshToken,
+					previousRefreshToken: previousRefreshToken, accounts: failed,
+				})
+				slog.Default().Warn("cursor: SQLite refresh saved, but Keychain copies are pending", "accounts", len(failed))
 			}
 			return nil
 		}
@@ -497,6 +515,12 @@ func writeCursorCredentials(accessToken, refreshToken, source, previousRefreshTo
 			}
 		}
 		if len(failed) == len(accounts) {
+			if cursorKeychainGOOS == "darwin" {
+				setCursorKeychainPendingWrite(&cursorKeychainPendingWrite{
+					accessToken: accessToken, refreshToken: refreshToken,
+					previousRefreshToken: previousRefreshToken, accounts: failed,
+				})
+			}
 			return firstErr
 		}
 		var partialErr error
