@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,26 @@ import (
 	"github.com/onllm-dev/onwatch/v2/internal/store"
 	dto "github.com/prometheus/client_model/go"
 )
+
+func TestMetrics_CreditsHelpListsAllUnits(t *testing.T) {
+	m := New()
+	m.creditsBalance.WithLabelValues("moonshot", "default", "cny_available").Set(1)
+	families, err := m.Gather().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == "onwatch_credits_balance" {
+			for _, unit := range []string{"usd", "credits", "prompt_credits", "cny_available", "cny_voucher", "cny_cash", "<currency>_total", "<currency>_granted", "<currency>_topped_up"} {
+				if !strings.Contains(family.GetHelp(), unit) {
+					t.Errorf("credits help missing unit %q", unit)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("credits metric missing")
+}
 
 func TestMetrics_ScrapeExportsUsedPercentagesAndNoMisleadingCounters(t *testing.T) {
 	s, err := store.New(":memory:")

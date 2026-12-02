@@ -96,7 +96,7 @@ func New() *Metrics {
 		creditsBalance: prometheus.NewGaugeVec(
 			prometheus.GaugeOpts{
 				Name: "onwatch_credits_balance",
-				Help: "Remaining credits balance. The `unit` label disambiguates per-provider semantics (usd, credits, prompt_credits).",
+				Help: "Remaining credits balance. The `unit` label disambiguates per-provider semantics: usd (OpenRouter), credits (Codex), prompt_credits (Antigravity), cny_available/cny_voucher/cny_cash (Moonshot), <currency>_total/<currency>_granted/<currency>_topped_up (DeepSeek; currency is cny, usd, or the account currency code).",
 			},
 			[]string{"provider", "account_id", "unit"},
 		),
