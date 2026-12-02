@@ -296,6 +296,12 @@ func readCursorKeychainAuth(logger *slog.Logger) (accessToken, refreshToken stri
 	}
 
 	if goos == "darwin" {
+		// A write an earlier refresh still owes an account is retried here,
+		// on every detection, so the Cursor CLI gets the tokens that replaced
+		// its spent refresh token without waiting for the next refresh.
+		if err := flushCursorKeychainPendingWrites(); err != nil {
+			logger.Warn("cursor: refreshed tokens still could not be saved to every Keychain account", "error", err)
+		}
 		username := ""
 		if u, err := user.Current(); err == nil {
 			username = u.Username
@@ -363,6 +369,13 @@ func cursorCredentialsWritable(source, refreshToken string) error {
 		// (see writeCursorCredentials), so check that one does before the
 		// refresh spends the token.
 		if cursorKeychainGOOS == "darwin" {
+			// An earlier refresh's tokens are still owed to an account.
+			// They were already obtained, so they are written now; until
+			// they land, a new refresh must not rotate the token again
+			// (that account would then hold a token two rotations old).
+			if err := flushCursorKeychainPendingWrites(); err != nil {
+				return err
+			}
 			accounts, readFailed := cursorMacKeychainAccountsHolding(refreshToken)
 			if len(accounts) == 0 {
 				if readFailed {
@@ -460,14 +473,7 @@ func writeCursorCredentials(accessToken, refreshToken, source, previousRefreshTo
 		// session (and logs the Cursor CLI out).
 		accounts := []string{""}
 		if cursorKeychainGOOS == "darwin" {
-			var readFailed bool
-			accounts, readFailed = cursorMacKeychainAccountsHolding(previousRefreshToken)
-			if len(accounts) == 0 && readFailed {
-				// The Keychain could not be read just now. The refresh has
-				// already spent the old token, so save to the accounts that
-				// held it at the pre-refresh check.
-				accounts = rememberedCursorKeychainHolders(previousRefreshToken)
-			}
+			accounts = cursorKeychainSaveTargets(previousRefreshToken)
 			if len(accounts) == 0 {
 				// The Keychain no longer holds this session (the Cursor CLI
 				// logged in again). Writing anyway would overwrite that
@@ -476,21 +482,32 @@ func writeCursorCredentials(accessToken, refreshToken, source, previousRefreshTo
 				return errCursorKeychainSessionGone
 			}
 		}
-		// Each account holding the session gets the new tokens. One saved
-		// copy is enough for the refresh to count as saved.
+		// Each account holding the session gets the new tokens. Every one of
+		// them now holds a spent refresh token, so a failed write is never
+		// hidden by another account's success: it is reported, and kept to be
+		// retried with these same tokens (see flushCursorKeychainPendingWrites).
 		var firstErr error
-		saved := false
+		var failed []string
 		for _, account := range accounts {
 			if err := writeKeychainTokens(accessToken, refreshToken, account); err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
-				continue
+				failed = append(failed, account)
 			}
-			saved = true
 		}
-		if !saved {
+		if len(failed) == len(accounts) {
 			return firstErr
+		}
+		var partialErr error
+		if len(failed) > 0 {
+			setCursorKeychainPendingWrite(&cursorKeychainPendingWrite{
+				accessToken:          accessToken,
+				refreshToken:         refreshToken,
+				previousRefreshToken: previousRefreshToken,
+				accounts:             failed,
+			})
+			partialErr = fmt.Errorf("%w (%d of %d Keychain accounts): %w", errCursorKeychainSavePartial, len(failed), len(accounts), firstErr)
 		}
 
 		// The other store is Cursor Desktop's SQLite DB. Update it only when it
@@ -499,24 +516,24 @@ func writeCursorCredentials(accessToken, refreshToken, source, previousRefreshTo
 		// already saved, so the duplicate is best-effort.
 		dbPath := getCursorStateDBPath()
 		if dbPath == "" {
-			return nil
+			return partialErr
 		}
 		if _, err := os.Stat(dbPath); err != nil {
-			return nil
+			return partialErr
 		}
 		sqliteRefreshToken, err := readCursorStateValue(dbPath, cursorRefreshTokenKey)
 		if err != nil {
 			// The keychain save already succeeded; an unreadable other store
 			// just means the duplicate cannot be confirmed, so leave it alone.
-			return nil
+			return partialErr
 		}
 		if !cursorRefreshTokensEqual(strings.TrimSpace(sqliteRefreshToken), previousRefreshToken) {
-			return nil
+			return partialErr
 		}
 		// Guards are re-checked inside the write transaction. The keychain
 		// source is already saved, so a refused duplicate is best-effort.
 		_ = cursorWriteSQLiteTokens(dbPath, accessToken, refreshToken)
-		return nil
+		return partialErr
 
 	default:
 		return errCursorUnknownCredentialSource
@@ -528,6 +545,14 @@ func writeCursorCredentials(accessToken, refreshToken, source, previousRefreshTo
 // be read (locked, timed out, access denied), as opposed to holding no item or
 // another token, so a caller can tell "the session is gone" from "unknown".
 func cursorMacKeychainAccountsHolding(refreshToken string) (accounts []string, readFailed bool) {
+	accounts, unreadable := cursorMacKeychainHolders(refreshToken)
+	return accounts, len(unreadable) > 0
+}
+
+// cursorMacKeychainHolders returns, in cursorMacKeychainAccounts order, the
+// accounts whose stored refresh token is refreshToken and the accounts that
+// could not be read at all.
+func cursorMacKeychainHolders(refreshToken string) (holders, unreadable []string) {
 	username := ""
 	if u, err := user.Current(); err == nil {
 		username = u.Username
@@ -535,13 +560,36 @@ func cursorMacKeychainAccountsHolding(refreshToken string) (accounts []string, r
 	for _, account := range cursorMacKeychainAccounts(username) {
 		stored, err := cursorMacKeychainLookup("cursor-refresh-token", account)
 		if err != nil && !errors.Is(err, errCursorKeychainItemNotFound) {
-			readFailed = true
+			unreadable = append(unreadable, account)
+			continue
 		}
 		if cursorRefreshTokensEqual(strings.TrimSpace(stored), refreshToken) {
-			accounts = append(accounts, account)
+			holders = append(holders, account)
 		}
 	}
-	return accounts, readFailed
+	return holders, unreadable
+}
+
+// cursorKeychainSaveTargets returns the accounts a refresh that spent
+// previousRefreshToken must be saved to: every account that holds it now, plus
+// every account that cannot be read now but held it at the pre-refresh check.
+// An account that reads fine but holds another token (the Cursor CLI logged
+// in again) is left alone, even if it held the session before.
+func cursorKeychainSaveTargets(previousRefreshToken string) []string {
+	holders, unreadable := cursorMacKeychainHolders(previousRefreshToken)
+	remembered := rememberedCursorKeychainHolders(previousRefreshToken)
+	username := ""
+	if u, err := user.Current(); err == nil {
+		username = u.Username
+	}
+	var targets []string
+	for _, account := range cursorMacKeychainAccounts(username) {
+		if slices.Contains(holders, account) ||
+			(slices.Contains(unreadable, account) && slices.Contains(remembered, account)) {
+			targets = append(targets, account)
+		}
+	}
+	return targets
 }
 
 // cursorKeychainHolders remembers which accounts held a refresh token when
@@ -599,4 +647,70 @@ func writeCursorTokenToLinuxKeyring(service, value string) error {
 		"service", service)
 	cmd.Stdin = strings.NewReader(value)
 	return cmd.Run()
+}
+
+// errCursorKeychainSavePartial means a refresh's tokens were saved to some of
+// the Keychain accounts holding the session but not to all of them. The
+// others still hold the spent refresh token; the write to them is retried.
+var errCursorKeychainSavePartial = errors.New("cursor: refreshed tokens were not saved to every Keychain account holding the session")
+
+// errCursorKeychainWritesPending means an earlier refresh's tokens are still
+// owed to a Keychain account, so another refresh must wait.
+var errCursorKeychainWritesPending = errors.New("cursor: an earlier refresh is not yet saved to every Keychain account")
+
+// cursorKeychainPendingWrite is a refresh result some Keychain accounts did not
+// accept. The tokens were already obtained, so they are written again later
+// rather than recovered by spending another refresh token.
+type cursorKeychainPendingWrite struct {
+	accessToken          string
+	refreshToken         string
+	previousRefreshToken string
+	accounts             []string
+}
+
+var cursorKeychainPending struct {
+	sync.Mutex
+	write *cursorKeychainPendingWrite
+}
+
+func setCursorKeychainPendingWrite(p *cursorKeychainPendingWrite) {
+	cursorKeychainPending.Lock()
+	cursorKeychainPending.write = p
+	cursorKeychainPending.Unlock()
+}
+
+// flushCursorKeychainPendingWrites writes an outstanding refresh result to the
+// accounts that missed it. An account is written only while it still holds
+// the spent refresh token (or already the new one, when only its access token
+// write failed); one that holds another token now belongs to a new login and
+// is dropped from the list. An account that cannot be read stays pending.
+// It returns errCursorKeychainWritesPending while any account is outstanding.
+func flushCursorKeychainPendingWrites() error {
+	cursorKeychainPending.Lock()
+	defer cursorKeychainPending.Unlock()
+	p := cursorKeychainPending.write
+	if p == nil {
+		return nil
+	}
+	var remaining []string
+	for _, account := range p.accounts {
+		stored, err := cursorMacKeychainLookup("cursor-refresh-token", account)
+		if err != nil && !errors.Is(err, errCursorKeychainItemNotFound) {
+			remaining = append(remaining, account)
+			continue
+		}
+		stored = strings.TrimSpace(stored)
+		if !cursorRefreshTokensEqual(stored, p.previousRefreshToken) && !cursorRefreshTokensEqual(stored, p.refreshToken) {
+			continue
+		}
+		if err := writeKeychainTokens(p.accessToken, p.refreshToken, account); err != nil {
+			remaining = append(remaining, account)
+		}
+	}
+	if len(remaining) > 0 {
+		p.accounts = remaining
+		return errCursorKeychainWritesPending
+	}
+	cursorKeychainPending.write = nil
+	return nil
 }

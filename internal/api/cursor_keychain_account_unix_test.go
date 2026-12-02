@@ -36,12 +36,38 @@ func stubCursorMacKeychain(t *testing.T, items map[string]string) *[]string {
 		return "", errCursorKeychainItemNotFound
 	}
 	cursorKeychainGOOS = "darwin"
+	resetCursorKeychainSaveState()
 	t.Cleanup(func() {
 		cursorMacKeychainLookup = origLookup
 		cursorKeychainGOOS = origGOOS
 		cursorKeychainNow = origNow
+		resetCursorKeychainSaveState()
 	})
 	return &lookups
+}
+
+// resetCursorKeychainSaveState forgets remembered holders and outstanding
+// Keychain writes, so one test's partial save never blocks another's refresh.
+func resetCursorKeychainSaveState() {
+	rememberCursorKeychainHolders("", nil)
+	cursorKeychainPending.Lock()
+	cursorKeychainPending.write = nil
+	cursorKeychainPending.Unlock()
+}
+
+// cursorMacKeychainUsername returns the macOS-style username the Keychain
+// account list starts with, or skips a test that needs it distinct from
+// cursor-user.
+func cursorMacKeychainUsername(t *testing.T) string {
+	t.Helper()
+	username := ""
+	if u, err := user.Current(); err == nil {
+		username = u.Username
+	}
+	if username == "" || username == cursorCLIKeychainAccount {
+		t.Skip("needs a macOS-style username distinct from cursor-user")
+	}
+	return username
 }
 
 func TestCursorMacKeychainAccounts(t *testing.T) {
@@ -649,44 +675,192 @@ func TestCursorCredentialsWritable_KeychainNeedsTheSession(t *testing.T) {
 	}
 }
 
-// When both accounts hold the refreshed session and one write fails, the
-// other still saves the tokens and the refresh counts as saved.
-func TestWriteCursorCredentials_KeychainOneAccountFailing(t *testing.T) {
+// stubCursorKeychainWrites routes Keychain writes into items (so later lookups
+// see them) and fails every write to an account listed in failing.
+func stubCursorKeychainWrites(t *testing.T, items map[string]string, failing map[string]bool) *[]string {
+	t.Helper()
+	origWrite := cursorWriteKeychain
+	t.Cleanup(func() { cursorWriteKeychain = origWrite })
+	var writes []string
+	cursorWriteKeychain = func(service, account, value string) error {
+		if failing[account] {
+			return errors.New("security: timed out")
+		}
+		writes = append(writes, account+"/"+service)
+		items[service+"|"+account] = value
+		return nil
+	}
+	return &writes
+}
+
+// When both accounts hold the refreshed session and the cursor-user write
+// fails, the username save must not mask it: the Cursor CLI would keep the
+// consumed refresh token and be logged out. The save is reported as partial,
+// no further refresh may spend a token while the write is outstanding, and
+// the already-obtained tokens are written to cursor-user once it accepts them.
+func TestWriteCursorCredentials_KeychainCLIWriteFailsIsNotMasked(t *testing.T) {
 	prevTestMode := cursorTestMode.Load()
 	SetCursorTestMode(false)
 	t.Cleanup(func() { SetCursorTestMode(prevTestMode) })
 	testhome.SetTestHome(t, t.TempDir())
-	username := ""
-	if u, err := user.Current(); err == nil {
-		username = u.Username
-	}
-	if username == "" || username == cursorCLIKeychainAccount {
-		t.Skip("needs a macOS-style username distinct from cursor-user")
-	}
-	stubCursorMacKeychain(t, map[string]string{
+	username := cursorMacKeychainUsername(t)
+	items := map[string]string{
 		"cursor-refresh-token|" + username: "shared-refresh",
 		"cursor-refresh-token|cursor-user": "shared-refresh",
-	})
-	origWrite := cursorWriteKeychain
-	t.Cleanup(func() { cursorWriteKeychain = origWrite })
-	var saved []string
-	cursorWriteKeychain = func(service, account, value string) error {
-		if account == cursorCLIKeychainAccount {
-			return errors.New("security: timed out")
-		}
-		saved = append(saved, account+"/"+service)
-		return nil
 	}
-	if err := writeCursorCredentials("a", "r2", CursorSourceKeychain, "shared-refresh"); err != nil {
-		t.Fatalf("err = %v, want the save to count", err)
+	stubCursorMacKeychain(t, items)
+	failing := map[string]bool{cursorCLIKeychainAccount: true}
+	writes := stubCursorKeychainWrites(t, items, failing)
+
+	err := writeCursorCredentials("a2", "r2", CursorSourceKeychain, "shared-refresh")
+	if !errors.Is(err, errCursorKeychainSavePartial) {
+		t.Fatalf("err = %v, want errCursorKeychainSavePartial", err)
 	}
-	if len(saved) != 2 {
-		t.Fatalf("saved = %v, want both tokens under the username account", saved)
+	want := []string{username + "/cursor-refresh-token", username + "/cursor-access-token"}
+	if !reflect.DeepEqual(*writes, want) {
+		t.Fatalf("writes = %v, want %v", *writes, want)
 	}
 
-	cursorWriteKeychain = func(string, string, string) error { return errors.New("security: timed out") }
-	if err := writeCursorCredentials("a", "r2", CursorSourceKeychain, "shared-refresh"); err == nil {
-		t.Fatal("every write failed but the save counted")
+	// The username account now holds r2, but a refresh must not spend it
+	// while cursor-user still waits for the same tokens.
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r2"); !errors.Is(err, errCursorKeychainWritesPending) {
+		t.Fatalf("check with a pending write: err = %v, want errCursorKeychainWritesPending", err)
+	}
+
+	// Once cursor-user accepts writes, the next check writes the tokens that
+	// were already obtained, then allows the refresh.
+	delete(failing, cursorCLIKeychainAccount)
+	*writes = nil
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r2"); err != nil {
+		t.Fatalf("check after the retry: %v", err)
+	}
+	if got := items["cursor-refresh-token|cursor-user"]; got != "r2" {
+		t.Fatalf("cursor-user refresh token = %q, want r2", got)
+	}
+	if got := items["cursor-access-token|cursor-user"]; got != "a2" {
+		t.Fatalf("cursor-user access token = %q, want a2", got)
+	}
+	*writes = nil
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r2"); err != nil || len(*writes) != 0 {
+		t.Fatalf("after the flush: err = %v, writes = %v; want no further writes", err, *writes)
+	}
+
+	// Every write failing is still a failed save.
+	failing[username] = true
+	failing[cursorCLIKeychainAccount] = true
+	if err := writeCursorCredentials("a3", "r3", CursorSourceKeychain, "r2"); err == nil || errors.Is(err, errCursorKeychainSavePartial) {
+		t.Fatalf("every write failed: err = %v, want a full failure", err)
+	}
+}
+
+// A detection retries the outstanding write too, and never overwrites an
+// account whose session changed in the meantime (the Cursor CLI logged in
+// again).
+func TestCursorKeychainPendingWrite_RetriedByDetectionAndSkipsNewLogin(t *testing.T) {
+	prevTestMode := cursorTestMode.Load()
+	SetCursorTestMode(false)
+	t.Cleanup(func() { SetCursorTestMode(prevTestMode) })
+	testhome.SetTestHome(t, t.TempDir())
+	username := cursorMacKeychainUsername(t)
+	items := map[string]string{
+		"cursor-refresh-token|" + username: "shared-refresh",
+		"cursor-refresh-token|cursor-user": "shared-refresh",
+	}
+	stubCursorMacKeychain(t, items)
+	failing := map[string]bool{cursorCLIKeychainAccount: true}
+	writes := stubCursorKeychainWrites(t, items, failing)
+	if err := writeCursorCredentials("a2", "r2", CursorSourceKeychain, "shared-refresh"); !errors.Is(err, errCursorKeychainSavePartial) {
+		t.Fatalf("err = %v, want errCursorKeychainSavePartial", err)
+	}
+
+	delete(failing, cursorCLIKeychainAccount)
+	*writes = nil
+	readCursorKeychainAuth(slog.Default())
+	if got := items["cursor-refresh-token|cursor-user"]; got != "r2" {
+		t.Fatalf("detection did not retry the write: cursor-user refresh = %q", got)
+	}
+
+	// A second partial save, then the CLI logs in again before the retry.
+	failing[cursorCLIKeychainAccount] = true
+	if err := writeCursorCredentials("a3", "r3", CursorSourceKeychain, "r2"); !errors.Is(err, errCursorKeychainSavePartial) {
+		t.Fatalf("err = %v, want errCursorKeychainSavePartial", err)
+	}
+	delete(failing, cursorCLIKeychainAccount)
+	items["cursor-refresh-token|cursor-user"] = "cli-relogin"
+	*writes = nil
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r3"); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(*writes) != 0 || items["cursor-refresh-token|cursor-user"] != "cli-relogin" {
+		t.Fatalf("new CLI login overwritten: writes = %v", *writes)
+	}
+}
+
+// The pre-refresh check saw both accounts hold the session. At save time one
+// account reads fine and the other cannot be read: the unreadable one is still
+// a known holder of the now-spent token and must get the new tokens.
+func TestWriteCursorCredentials_KeychainPartiallyUnreadableKeepsKnownHolder(t *testing.T) {
+	prevTestMode := cursorTestMode.Load()
+	SetCursorTestMode(false)
+	t.Cleanup(func() { SetCursorTestMode(prevTestMode) })
+	testhome.SetTestHome(t, t.TempDir())
+	username := cursorMacKeychainUsername(t)
+	items := map[string]string{
+		"cursor-refresh-token|" + username: "r1",
+		"cursor-refresh-token|cursor-user": "r1",
+	}
+	stubCursorMacKeychain(t, items)
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r1"); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+
+	locked := errors.New("security: User interaction is not allowed.")
+	cursorMacKeychainLookup = func(service, account string) (string, error) {
+		if account == cursorCLIKeychainAccount {
+			return "", locked
+		}
+		if v, ok := items[service+"|"+account]; ok {
+			return v, nil
+		}
+		return "", errCursorKeychainItemNotFound
+	}
+	writes := stubCursorKeychainWrites(t, items, nil)
+	if err := writeCursorCredentials("a2", "r2", CursorSourceKeychain, "r1"); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	want := []string{
+		username + "/cursor-refresh-token", username + "/cursor-access-token",
+		"cursor-user/cursor-refresh-token", "cursor-user/cursor-access-token",
+	}
+	if !reflect.DeepEqual(*writes, want) {
+		t.Fatalf("writes = %v, want %v", *writes, want)
+	}
+}
+
+// A remembered holder that reads fine but now holds another session is not
+// written: only unreadable accounts fall back to what the check remembered.
+func TestWriteCursorCredentials_KeychainRememberedHolderWithNewLoginIsLeftAlone(t *testing.T) {
+	prevTestMode := cursorTestMode.Load()
+	SetCursorTestMode(false)
+	t.Cleanup(func() { SetCursorTestMode(prevTestMode) })
+	testhome.SetTestHome(t, t.TempDir())
+	username := cursorMacKeychainUsername(t)
+	items := map[string]string{
+		"cursor-refresh-token|" + username: "r1",
+		"cursor-refresh-token|cursor-user": "r1",
+	}
+	stubCursorMacKeychain(t, items)
+	if err := cursorCredentialsWritable(CursorSourceKeychain, "r1"); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	items["cursor-refresh-token|cursor-user"] = "cli-relogin"
+	writes := stubCursorKeychainWrites(t, items, nil)
+	if err := writeCursorCredentials("a2", "r2", CursorSourceKeychain, "r1"); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	want := []string{username + "/cursor-refresh-token", username + "/cursor-access-token"}
+	if !reflect.DeepEqual(*writes, want) {
+		t.Fatalf("writes = %v, want %v", *writes, want)
 	}
 }
 
