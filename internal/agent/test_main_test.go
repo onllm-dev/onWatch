@@ -25,6 +25,12 @@ func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
 
+func TestInheritedStarterCLIOverrideIsCleared(t *testing.T) {
+	if value := os.Getenv("ANTHROPIC_STARTER_CLI_PATH"); value != "" {
+		t.Fatal("inherited starter CLI override bypasses the test guard")
+	}
+}
+
 func runTests(m *testing.M) int {
 	// SetTestMode must run before the home is redirected: its first enable
 	// records the real home that the credential-file guard refuses.
@@ -42,6 +48,7 @@ func runTests(m *testing.M) int {
 	}
 	defer cleanup()
 
+	os.Unsetenv("ANTHROPIC_STARTER_CLI_PATH")
 	return m.Run()
 }
 
