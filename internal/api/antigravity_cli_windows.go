@@ -9,10 +9,10 @@ import (
 )
 
 // killAgyTree terminates the managed agy process and its child language server.
-// On Windows there is no process-group signal, so taskkill /T reaps the tree.
-// We only ever pass a process this runner started.
-func killAgyTree(p *os.Process) {
-	if p == nil {
+// On Windows there is no process-group signal, so taskkill /T terminates the tree.
+// Never taskkill an already-reaped PID, which Windows could have reused.
+func killAgyTree(p *os.Process, exited bool) {
+	if p == nil || exited {
 		return
 	}
 	_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(p.Pid)).Run()
