@@ -439,6 +439,15 @@ func authRetryBackoff(attempt int) time.Duration {
 	return backoff
 }
 
+// storedTokenIsNewer reports whether stored credentials hold an access token
+// other than the one this poll used, so something else (Claude Code) rotated
+// them after the pre-poll re-read. A stored token superseded by an unsaved
+// onWatch refresh is older, not newer.
+func (a *AnthropicAgent) storedTokenIsNewer(creds *api.AnthropicCredentials) bool {
+	return a.lastToken != "" && creds.AccessToken != "" &&
+		creds.AccessToken != a.lastToken && creds.AccessToken != a.supersededToken
+}
+
 // applyRefreshedTokens persists a rotated OAuth token pair and installs the new
 // access token on the client.
 //
@@ -846,7 +855,28 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 				return
 			}
 			if a.credsRefresh != nil {
+				// creds is read from storage now, never from memory: Claude
+				// Code (for example the auto-starter's `claude -p` turn) may
+				// have rotated the tokens since this poll began.
 				if creds := a.credsRefresh(); creds != nil && creds.RefreshToken != "" {
+					if a.storedTokenIsNewer(creds) {
+						// Storage already holds a newer access token, which has
+						// its own fresh rate-limit window. Use it rather than
+						// spend the refresh token Claude Code just received.
+						a.logger.Info("Stored Anthropic token changed during this poll, retrying with it instead of refreshing")
+						a.client.SetToken(creds.AccessToken)
+						a.lastToken = creds.AccessToken
+						resp, err = a.client.FetchQuotas(ctx)
+						if err != nil {
+							if ctx.Err() != nil {
+								return
+							}
+							a.logger.Warn("Retry with the stored token failed, will retry next poll", "error", err)
+							pollFailed("anthropic", "", err)
+							return
+						}
+						goto processResponse
+					}
 					newTokens, refreshErr := api.RefreshAnthropicToken(ctx, creds.RefreshToken)
 					if refreshErr != nil {
 						// Classify the OAuth refresh failure
