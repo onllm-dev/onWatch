@@ -862,6 +862,12 @@ func collectAnthropicToken(reader *bufio.Reader, logger *slog.Logger) string {
 	// An auto-detected token is not checked here: it may be expired but
 	// refreshable, which the daemon handles. A pasted token has no refresh
 	// token behind it, so it is checked now.
+	//
+	// Anthropic's usage API allows only a few requests per access token, so
+	// each token's result is kept for this run: the same token typed again is
+	// not sent again.
+	checked := map[string]error{}
+	fmt.Printf("  %sThe check below uses one of the few usage requests Anthropic allows per token.%s\n", colorDim, colorReset)
 	for {
 		token := promptNonEmpty(reader, "Anthropic token")
 		if problem := anthropicTokenShapeProblem(token); problem != "" {
@@ -870,7 +876,14 @@ func collectAnthropicToken(reader *bufio.Reader, logger *slog.Logger) string {
 		}
 		outcome := checkSetupCredential(reader, "Anthropic", "api.anthropic.com",
 			"Paste the access token from your Claude Code login (sk-ant-oat...). A Console API key, or a claude setup-token token that cannot read usage, does not work here.", token,
-			func() error { return verifyAnthropicToken(token) }, isAnthropicRejection)
+			func() error {
+				if err, ok := checked[token]; ok {
+					return err
+				}
+				err := verifyAnthropicToken(token)
+				checked[token] = err
+				return err
+			}, isAnthropicRejection)
 		if outcome == credentialKeep {
 			return token
 		}

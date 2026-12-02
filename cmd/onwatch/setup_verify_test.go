@@ -275,6 +275,32 @@ func TestCollectAnthropicToken_RateLimitedKeepsToken(t *testing.T) {
 	}
 }
 
+// Anthropic's usage API allows only a few requests per access token, so the
+// setup check says it spends one, and a token that was already checked in this
+// run is not sent again when it is typed a second time.
+func TestCollectAnthropicToken_SameTokenIsCheckedOnce(t *testing.T) {
+	noAnthropicAutoDetect(t)
+	orig := verifyAnthropicToken
+	t.Cleanup(func() { verifyAnthropicToken = orig })
+	calls := 0
+	verifyAnthropicToken = func(string) error { calls++; return api.ErrAnthropicUnauthorized }
+
+	var got string
+	out := captureStdout(t, func() {
+		// Rejected, retry, the same token again, then keep it.
+		got = collectAnthropicToken(setupReader("sk-ant-oat01-x", "y", "sk-ant-oat01-x", "n"), testLogger())
+	})
+	if got != "sk-ant-oat01-x" {
+		t.Fatalf("got %q", got)
+	}
+	if calls != 1 {
+		t.Fatalf("usage API checks = %d, want 1 for the same token", calls)
+	}
+	if !strings.Contains(out, "uses one of the few usage requests") {
+		t.Fatalf("setup output does not mention the usage-request cost:\n%s", out)
+	}
+}
+
 // An auto-detected token may be expired but refreshable, so it is never
 // checked (and never rejected) at setup time.
 func TestCollectAnthropicToken_AutoDetectedTokenIsNotVerified(t *testing.T) {
