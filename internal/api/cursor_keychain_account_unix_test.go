@@ -3,12 +3,14 @@
 package api
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,13 +48,75 @@ func stubCursorMacKeychain(t *testing.T, items map[string]string) *[]string {
 	return &lookups
 }
 
+func TestCursorPendingWrites_ReportAndEscalateWithoutRefreshing(t *testing.T) {
+	items := map[string]string{"cursor-refresh-token|cursor-user": "spent-secret"}
+	stubCursorMacKeychain(t, items)
+	failing := map[string]bool{cursorCLIKeychainAccount: true}
+	stubCursorKeychainWrites(t, items, failing)
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	setCursorKeychainPendingWrite(&cursorKeychainPendingWrite{
+		accessToken: "new-access-secret", refreshToken: "new-refresh-secret",
+		previousRefreshToken: "spent-secret", accounts: []string{cursorCLIKeychainAccount},
+	})
+	if !CursorCredentialWritesPending() {
+		t.Fatal("missing pending status")
+	}
+	for i := 0; i < 6; i++ {
+		if err := flushCursorKeychainPendingWrites(); !errors.Is(err, errCursorKeychainWritesPending) {
+			t.Fatalf("flush %d: %v", i, err)
+		}
+	}
+	if got := strings.Count(logs.String(), "level=ERROR"); got != 1 {
+		t.Errorf("Error logs = %d, want exactly one escalation", got)
+	}
+	if got := strings.Count(logs.String(), "level=WARN"); got != 5 {
+		t.Errorf("Warn logs = %d, want other failed flushes reported at Warn", got)
+	}
+	if strings.Contains(logs.String(), "secret") {
+		t.Fatal("credential leaked to logs")
+	}
+	delete(failing, cursorCLIKeychainAccount)
+	if err := flushCursorKeychainPendingWrites(); err != nil || CursorCredentialWritesPending() {
+		t.Fatalf("recovery: err=%v, pending=%v", err, CursorCredentialWritesPending())
+	}
+}
+
+func TestCursorPendingWrites_IndicatorDoesNotWaitForFlushOrPoll(t *testing.T) {
+	items := map[string]string{"cursor-refresh-token|cursor-user": "spent"}
+	stubCursorMacKeychain(t, items)
+	stubCursorKeychainWrites(t, items, nil)
+	setCursorKeychainPendingWrite(&cursorKeychainPendingWrite{
+		accessToken: "new-access", refreshToken: "new-refresh",
+		previousRefreshToken: "spent", accounts: []string{cursorCLIKeychainAccount},
+	})
+	cursorKeychainPending.Lock()
+	result := make(chan bool, 1)
+	go func() { result <- CursorCredentialWritesPending() }()
+	select {
+	case pending := <-result:
+		cursorKeychainPending.Unlock()
+		if !pending {
+			t.Fatal("pending indicator is false")
+		}
+	case <-time.After(time.Second):
+		cursorKeychainPending.Unlock()
+		<-result
+		t.Fatal("pending indicator blocked on flush mutex")
+	}
+	// No agent poll runs here: recovery must clear health even while paused.
+	if err := flushCursorKeychainPendingWrites(); err != nil || CursorCredentialWritesPending() {
+		t.Fatalf("recovery without polling: err=%v, pending=%v", err, CursorCredentialWritesPending())
+	}
+}
+
 // resetCursorKeychainSaveState forgets remembered holders and outstanding
 // Keychain writes, so one test's partial save never blocks another's refresh.
 func resetCursorKeychainSaveState() {
 	rememberCursorKeychainHolders("", nil)
-	cursorKeychainPending.Lock()
-	cursorKeychainPending.write = nil
-	cursorKeychainPending.Unlock()
+	setCursorKeychainPendingWrite(nil)
 }
 
 // cursorMacKeychainUsername returns the macOS-style username the Keychain

@@ -103,8 +103,27 @@ func TestCursorAgent_PollWithMockServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Poll once manually
+	registry := NewPollStatusRegistry()
+	previousRegistry := GetPollStatusRegistry()
+	SetPollStatusRegistry(registry)
+	previousPending := cursorCredentialWritesPending
+	pending := true
+	cursorCredentialWritesPending = func() bool { return pending }
+	t.Cleanup(func() {
+		SetPollStatusRegistry(previousRegistry)
+		cursorCredentialWritesPending = previousPending
+	})
+
+	// Credential health must not occupy the single poll-outcome slot.
 	agent.poll(ctx)
+	if outcome, ok := registry.Get("cursor", ""); ok {
+		t.Errorf("pending writes replaced successful poll outcome: %q", outcome)
+	}
+	pending = false
+	agent.poll(ctx)
+	if outcome, ok := registry.Get("cursor", ""); ok {
+		t.Errorf("recovered writes still reported: %q", outcome)
+	}
 
 	// Verify snapshot was stored
 	latest, err := s.QueryLatestCursor()
@@ -119,6 +138,35 @@ func TestCursorAgent_PollWithMockServer(t *testing.T) {
 	}
 	if latest.PlanName != "Pro" {
 		t.Errorf("PlanName = %q, want %q", latest.PlanName, "Pro")
+	}
+}
+
+func TestCursorAgent_PendingWritesPreservePollFailureAndPause(t *testing.T) {
+	previousPending := cursorCredentialWritesPending
+	cursorCredentialWritesPending = func() bool { return true }
+	previousRegistry := GetPollStatusRegistry()
+	registry := NewPollStatusRegistry()
+	SetPollStatusRegistry(registry)
+	t.Cleanup(func() {
+		cursorCredentialWritesPending = previousPending
+		SetPollStatusRegistry(previousRegistry)
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	s, tr, sm := newTestCursorDeps(t)
+	client := api.NewCursorClient("fake", slog.Default(), api.WithCursorBaseURL(server.URL))
+	a := NewCursorAgent(client, s, tr, time.Minute, slog.Default(), sm)
+	a.poll(context.Background())
+	if outcome, ok := registry.Get("cursor", ""); !ok || outcome != PollOutcomeUpstream {
+		t.Errorf("failed poll overwritten: %q, exists=%v", outcome, ok)
+	}
+	registry.Report("cursor", "", PollOutcomePaused)
+	a.authPaused = true
+	a.poll(context.Background())
+	if outcome, _ := registry.Get("cursor", ""); outcome != PollOutcomePaused {
+		t.Errorf("paused outcome overwritten: %q", outcome)
 	}
 }
 

@@ -9,6 +9,9 @@ import (
 	"runtime"
 )
 
+// CursorCredentialWritesPending is false on Windows, which has no Keychain copies.
+func CursorCredentialWritesPending() bool { return false }
+
 func getCursorStateDBPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {

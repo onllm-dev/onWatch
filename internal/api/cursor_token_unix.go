@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -690,6 +691,7 @@ type cursorKeychainPendingWrite struct {
 	refreshToken         string
 	previousRefreshToken string
 	accounts             []string
+	failedFlushes        int
 }
 
 var cursorKeychainPending struct {
@@ -697,9 +699,18 @@ var cursorKeychainPending struct {
 	write *cursorKeychainPendingWrite
 }
 
+var cursorCredentialWritesPending atomic.Bool
+
+// CursorCredentialWritesPending reports an unsaved, already-obtained refresh
+// result without waiting for Keychain I/O or exposing credentials.
+func CursorCredentialWritesPending() bool {
+	return cursorCredentialWritesPending.Load()
+}
+
 func setCursorKeychainPendingWrite(p *cursorKeychainPendingWrite) {
 	cursorKeychainPending.Lock()
 	cursorKeychainPending.write = p
+	cursorCredentialWritesPending.Store(p != nil)
 	cursorKeychainPending.Unlock()
 }
 
@@ -733,8 +744,15 @@ func flushCursorKeychainPendingWrites() error {
 	}
 	if len(remaining) > 0 {
 		p.accounts = remaining
+		p.failedFlushes++
+		if p.failedFlushes == 3 {
+			slog.Default().Error("cursor: credential writes remain pending; OAuth refresh blocked", "failed_flushes", p.failedFlushes, "accounts", len(remaining))
+		} else {
+			slog.Default().Warn("cursor: credential writes remain pending; OAuth refresh blocked", "failed_flushes", p.failedFlushes, "accounts", len(remaining))
+		}
 		return errCursorKeychainWritesPending
 	}
 	cursorKeychainPending.write = nil
+	cursorCredentialWritesPending.Store(false)
 	return nil
 }

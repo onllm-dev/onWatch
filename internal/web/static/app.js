@@ -2156,14 +2156,14 @@
       });
     });
   }
-  function renderCursorQuotaCards(quotas, containerId) {
+  function renderCursorQuotaCards(quotas, containerId, credentialWritesPending = false) {
     const container = document.getElementById(containerId);
     if (!container) return;
     if (!Array.isArray(quotas) || quotas.length === 0) {
       container.innerHTML = '<p class="empty-state">No Cursor data available</p>';
       return;
     }
-    container.innerHTML = renderProviderKPIHTML(normalizeBothQuotas("cursor", { quotas }), "cursor");
+    container.innerHTML = renderProviderKPIHTML(normalizeBothQuotas("cursor", { quotas, credentialWritesPending }), "cursor");
   }
   function updateGeminiCard(q) {
     const key = `gemini-${q.modelId}`;
@@ -4799,7 +4799,7 @@
           }
         } else if (provider === "cursor") {
           if (data.quotas) {
-            renderCursorQuotaCards(data.quotas || [], "quota-grid-cursor");
+            renderCursorQuotaCards(data.quotas || [], "quota-grid-cursor", data.credentialWritesPending);
           }
         } else if (provider === "openrouter") {
           if (data.credits) {
@@ -6793,6 +6793,7 @@
       const percent = quota.cardPercent != null ? quota.cardPercent : quota.usagePercent != null ? quota.usagePercent : quota.utilization != null ? quota.utilization : quota.percent ?? 0;
       return {
         ...quota,
+        credentialWritesPending: provider === "cursor" && payload.credentialWritesPending === true,
         cardPercent: percent,
         displayName: quota.displayName || codexDisplayNames[quota.name] || anthropicDisplayNames[quota.name] || copilotDisplayNames[quota.name] || minimaxDisplayNames[quota.name] || geminiDisplayNames[quota.name] || getQuotaDisplayName(quota.name, provider),
         cardLabel: quota.cardLabel || "Utilization",
@@ -7052,6 +7053,7 @@
             <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
             ${escapeHTML(displayName)}
             ${provider === "codex" ? codexAutoStartBadge(quota.name) : ""}
+            ${provider === "cursor" && index === 0 && quota.credentialWritesPending ? '<span class="cursor-credential-write-dot codex-paused-dot" role="img" aria-label="Credential writes pending - OAuth refresh blocked" title="Credential writes pending - OAuth refresh blocked"></span>' : ""}
           </h2>
           ${index === 0 ? peakChipHTML(provider) : ""}
           ${subtitle ? `<div class="quota-subtitle">${escapeHTML(subtitle)}</div>` : ""}

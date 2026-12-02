@@ -10,6 +10,9 @@ import (
 	"github.com/onllm-dev/onwatch/v2/internal/tracker"
 )
 
+// cursorCredentialWritesPending is a read-only seam for hermetic health tests.
+var cursorCredentialWritesPending = api.CursorCredentialWritesPending
+
 // cursorInsightsResponse is the JSON payload for Cursor deep insights.
 type cursorInsightsResponse struct {
 	Stats    []cursorInsightStat `json:"stats"`
@@ -206,8 +209,9 @@ func (h *Handler) buildCursorCurrent() map[string]interface{} {
 func (h *Handler) buildCursorCurrentOK() (response map[string]interface{}, readOK bool, hasData bool) {
 	now := time.Now().UTC()
 	response = map[string]interface{}{
-		"capturedAt": now.Format(time.RFC3339),
-		"quotas":     []interface{}{},
+		"capturedAt":              now.Format(time.RFC3339),
+		"quotas":                  []interface{}{},
+		"credentialWritesPending": cursorCredentialWritesPending(),
 	}
 
 	if h.store == nil {

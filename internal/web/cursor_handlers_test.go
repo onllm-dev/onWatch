@@ -5,14 +5,46 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/onllm-dev/onwatch/v2/internal/agent"
 	"github.com/onllm-dev/onwatch/v2/internal/api"
 	"github.com/onllm-dev/onwatch/v2/internal/config"
 	"github.com/onllm-dev/onwatch/v2/internal/store"
 	"github.com/onllm-dev/onwatch/v2/internal/tracker"
 )
+
+func TestCursorCredentialWritePendingDot(t *testing.T) {
+	js := readStaticFile(t, "static/app.js")
+	start := strings.Index(js, "function renderProviderKPIHTML(")
+	if start < 0 {
+		t.Fatal("missing KPI renderer")
+	}
+	end := strings.Index(js[start:], "function sortItemsByPreference(")
+	if end < 0 {
+		t.Fatal("missing KPI renderer end")
+	}
+	runNodeScript(t, `
+const assert = require('node:assert/strict');
+const statusConfig = {healthy: {icon: '', label: 'Healthy'}};
+const anthropicQuotaIcons = {}, quotaIcons = {};
+function minimaxSharedSubtitle() { return ''; }
+function formatDuration() { return ''; }
+function peakChipHTML() { return ''; }
+function escapeHTML(s) { return String(s || ''); }
+`+js[start:start+end]+`
+const quota = {name: 'total_usage', cardPercent: 25, credentialWritesPending: true};
+let html = renderProviderKPIHTML([quota], 'cursor');
+assert.ok(html.includes('cursor-credential-write-dot'), html);
+assert.ok(html.includes('title="Credential writes pending - OAuth refresh blocked"'), html);
+assert.ok(html.includes('25.0%'), 'last-known quota must remain visible');
+quota.credentialWritesPending = false;
+html = renderProviderKPIHTML([quota], 'cursor');
+assert.ok(!html.includes('cursor-credential-write-dot'), html);
+`)
+}
 
 func createTestConfigWithCursor() *config.Config {
 	return &config.Config{
@@ -109,7 +141,21 @@ func TestBuildCursorCurrent_UsesLatestSnapshotMetadata(t *testing.T) {
 	}
 
 	h := NewHandler(s, nil, nil, nil, createTestConfigWithCursor())
+	registry := agent.NewPollStatusRegistry()
+	h.SetPollStatusRegistry(registry)
+	registry.Report("cursor", "", agent.PollOutcomePaused)
+	previousPending := cursorCredentialWritesPending
+	pending := true
+	cursorCredentialWritesPending = func() bool { return pending }
+	t.Cleanup(func() { cursorCredentialWritesPending = previousPending })
 	current := h.buildCursorCurrent()
+	if current["credentialWritesPending"] != true {
+		t.Error("dashboard did not expose pending credential writes")
+	}
+	pending = false
+	if h.buildCursorCurrent()["credentialWritesPending"] != false {
+		t.Error("dashboard did not clear recovered credential writes")
+	}
 
 	if got := current["accountType"]; got != string(api.CursorAccountEnterprise) {
 		t.Fatalf("accountType = %v, want %q", got, api.CursorAccountEnterprise)
