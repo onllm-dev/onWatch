@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -48,6 +49,10 @@ type AntigravityClient struct {
 	httpClient *http.Client
 	connection *AntigravityConnection
 	logger     *slog.Logger
+	// manualHost is the host of a connection the user configured by hand
+	// (ANTIGRAVITY_BASE_URL, for Docker). Like a loopback host, it may serve
+	// the language server's self-signed certificate.
+	manualHost string
 	// runCommand runs a discovery tool (ps, lsof, ss, netstat, PowerShell,
 	// WMIC) and returns its stdout. Tests swap it to feed canned output on
 	// any host OS.
@@ -66,6 +71,11 @@ type AntigravityOption func(*AntigravityClient)
 func WithAntigravityConnection(conn *AntigravityConnection) AntigravityOption {
 	return func(c *AntigravityClient) {
 		c.connection = conn
+		if conn != nil {
+			if u, err := url.Parse(conn.BaseURL); err == nil {
+				c.manualHost = u.Hostname()
+			}
+		}
 	}
 }
 
@@ -78,22 +88,33 @@ func WithAntigravityTimeout(d time.Duration) AntigravityOption {
 
 // NewAntigravityClient creates a new Antigravity API client.
 func NewAntigravityClient(logger *slog.Logger, opts ...AntigravityOption) *AntigravityClient {
+	transport := &http.Transport{
+		MaxIdleConns:          1,
+		MaxIdleConnsPerHost:   1,
+		ResponseHeaderTimeout: 10 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   antigravityTLSHandshakeTimeout,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+	}
 	client := &AntigravityClient{
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:          1,
-				MaxIdleConnsPerHost:   1,
-				ResponseHeaderTimeout: 10 * time.Second,
-				IdleConnTimeout:       30 * time.Second,
-				TLSHandshakeTimeout:   5 * time.Second,
-				TLSClientConfig: &tls.Config{
-					InsecureSkipVerify: true, // Allow self-signed certs
-				},
+			Timeout:   10 * time.Second,
+			Transport: transport,
+			// Every request carries the language server's CSRF token, and the
+			// server never redirects. Following a redirect would hand the
+			// token to wherever it points, so none is followed.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errAntigravityRedirect
 			},
 		},
 		logger:     logger,
 		runCommand: runExternalCommand,
+	}
+	// TLS is dialled here so certificate checks can depend on the host: the
+	// language server's certificate is self-signed, so it is accepted only
+	// from loopback or the host the user configured by hand.
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return client.dialTLS(ctx, transport.DialContext, network, addr)
 	}
 
 	for _, opt := range opts {
@@ -101,6 +122,52 @@ func NewAntigravityClient(logger *slog.Logger, opts ...AntigravityOption) *Antig
 	}
 
 	return client
+}
+
+// errAntigravityRedirect is returned for a redirect, which is never followed.
+var errAntigravityRedirect = errors.New("antigravity: redirect refused")
+
+// antigravityTLSHandshakeTimeout bounds the TLS handshake with the language
+// server.
+const antigravityTLSHandshakeTimeout = 5 * time.Second
+
+// antigravitySkipVerify reports whether a TLS connection to host may skip
+// certificate checks: only a loopback address, localhost, or the host of a
+// connection the user configured by hand.
+func (c *AntigravityClient) antigravitySkipVerify(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return c.manualHost != "" && strings.EqualFold(host, c.manualHost)
+}
+
+// dialTLS opens a TLS connection to addr over dial, skipping certificate
+// checks only for the hosts antigravitySkipVerify allows. Any other host gets
+// full verification.
+func (c *AntigravityClient) dialTLS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &tls.Config{ServerName: host}
+	if c.antigravitySkipVerify(host) {
+		cfg.InsecureSkipVerify = true // the language server's self-signed certificate
+	}
+	conn := tls.Client(raw, cfg)
+	hsCtx, cancel := context.WithTimeout(ctx, antigravityTLSHandshakeTimeout)
+	defer cancel()
+	if err := conn.HandshakeContext(hsCtx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // Detect finds and verifies connection to the Antigravity language server.
