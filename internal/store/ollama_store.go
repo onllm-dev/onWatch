@@ -135,6 +135,25 @@ func (s *Store) QueryLatestOllama() (*api.OllamaSnapshot, error) {
 	return &snapshot, rows.Err()
 }
 
+// QueryOllamaRangeSampled returns a bounded chart sample across the requested range.
+func (s *Store) QueryOllamaRangeSampled(start, end time.Time) ([]*api.OllamaSnapshot, error) {
+	rows, err := s.db.Query(
+		windowChartQuery("ollama_snapshots", "id, captured_at, plan, account_name, monthly_used, monthly_limit, extra_cost"),
+		start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query sampled ollama range: %w", err)
+	}
+	snapshots, err := scanOllamaSnapshotRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.attachOllamaQuotas(snapshots); err != nil {
+		return nil, err
+	}
+	return snapshots, nil
+}
+
 func (s *Store) QueryOllamaRange(start, end time.Time, limit ...int) ([]*api.OllamaSnapshot, error) {
 	query := `SELECT id, captured_at, plan, account_name, monthly_used, monthly_limit, extra_cost FROM ollama_snapshots
 		WHERE captured_at BETWEEN ? AND ? ORDER BY captured_at ASC`

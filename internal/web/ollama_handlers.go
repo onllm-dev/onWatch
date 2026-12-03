@@ -322,7 +322,7 @@ func (h *Handler) historyOllama(w http.ResponseWriter, r *http.Request) {
 		start = now.Add(-7 * 24 * time.Hour)
 	}
 
-	snapshots, err := h.store.QueryOllamaRange(start, now, 200)
+	snapshots, err := h.store.QueryOllamaRangeSampled(start, now)
 	if err != nil {
 		h.logger.Error("failed to query Ollama history", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query history")

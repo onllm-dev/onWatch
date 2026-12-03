@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -112,5 +113,66 @@ func TestOllamaStore_CycleLifecycle(t *testing.T) {
 	}
 	if len(history) != 1 {
 		t.Fatalf("history = %d, want 1", len(history))
+	}
+}
+
+// TestOllamaStore_QueryRangeSampledErrors covers each failure branch of the
+// chart sampler: the range query, the snapshot scan and the quota lookup.
+func TestOllamaStore_QueryRangeSampledErrors(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	insertSnapshot := func(t *testing.T, s *Store, monthlyUsed any) {
+		t.Helper()
+		if _, err := s.db.Exec(
+			`INSERT INTO ollama_snapshots (captured_at, monthly_used) VALUES (?, ?)`,
+			at.Format(time.RFC3339Nano), monthlyUsed,
+		); err != nil {
+			t.Fatalf("insert snapshot: %v", err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *Store
+		want  string
+	}{
+		{
+			name:  "closed database",
+			setup: closedStore,
+			want:  "failed to query sampled ollama range",
+		},
+		{
+			name: "unreadable snapshot row",
+			setup: func(t *testing.T) *Store {
+				s, err := New(":memory:")
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				insertSnapshot(t, s, "not-a-number")
+				return s
+			},
+			want: "failed to scan ollama snapshot",
+		},
+		{
+			name: "missing quota table",
+			setup: func(t *testing.T) *Store {
+				s := droppedTableStore(t, "ollama_quota_values")
+				insertSnapshot(t, s, 1.5)
+				return s
+			},
+			want: "failed to query ollama quota values",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := tc.setup(t)
+			defer s.Close()
+
+			snaps, err := s.QueryOllamaRangeSampled(at.Add(-time.Hour), at.Add(time.Hour))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("QueryOllamaRangeSampled = %d snapshots, err %v; want error containing %q", len(snaps), err, tc.want)
+			}
+		})
 	}
 }
