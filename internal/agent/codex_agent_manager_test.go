@@ -646,6 +646,28 @@ func TestCodexAgentManager_ScanForProfileChanges_RestartsAndDeletesProfiles(t *t
 	}
 }
 
+func TestCodexAgentManager_RemoveStoppedInstance_PreservesReplacement(t *testing.T) {
+	// Deterministically model a restart: stopAgent removes the old entry, the
+	// replacement starts, then the cancelled old polling goroutine exits.
+	old := &CodexAgentInstance{}
+	replacement := &CodexAgentInstance{}
+	manager := &CodexAgentManager{
+		instances: map[string]*CodexAgentInstance{"work": old},
+	}
+	manager.stopAgent("work")
+	manager.instances["work"] = replacement
+
+	manager.removeStoppedInstance("work", old)
+	if got := manager.instances["work"]; got != replacement {
+		t.Fatalf("old agent exit removed replacement: got %p, want %p", got, replacement)
+	}
+
+	manager.removeStoppedInstance("work", replacement)
+	if _, exists := manager.instances["work"]; exists {
+		t.Fatal("exiting current agent should remove its own entry")
+	}
+}
+
 func TestCodexAgentManager_StopAgentAndStopAllAgents(t *testing.T) {
 	fx := newCodexManagerFixture(t)
 

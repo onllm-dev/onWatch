@@ -744,13 +744,20 @@ func (m *CodexAgentManager) startAgentForProfile(profile CodexProfile) error {
 			m.logger.Error("Codex agent error", "profile", profile.Name, "error", err)
 		}
 
-		// Remove from instances when done
-		m.mu.Lock()
-		delete(m.instances, profile.Name)
-		m.mu.Unlock()
+		m.removeStoppedInstance(profile.Name, instance)
 	}()
 
 	return nil
+}
+
+// removeStoppedInstance removes an agent after its polling goroutine exits.
+func (m *CodexAgentManager) removeStoppedInstance(profileName string, instance *CodexAgentInstance) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// A restart may already have installed a replacement for this profile.
+	if m.instances[profileName] == instance {
+		delete(m.instances, profileName)
+	}
 }
 
 // startDefaultAgent starts an agent using current system credentials (no saved profile).
