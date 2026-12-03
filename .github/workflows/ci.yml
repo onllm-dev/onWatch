@@ -39,6 +39,9 @@ jobs:
             exit 1
           fi
 
+      - name: Test CI time budgets
+        run: python3 tests/test_ci_workflow.py
+
       # static/app.js is generated from internal/web/frontend and committed,
       # because go build and nix build run no generators. Fail if it is stale
       # (or missing), so a frontend edit without a regenerated bundle cannot merge.
@@ -73,16 +76,13 @@ jobs:
           - name: Linux
             os: ubuntu-latest
             race: "-race"
-            tags: menubar
           - name: macOS
             os: macos-15
             race: "-race"
-            tags: menubar
           # The race detector needs cgo, which the Windows runner lacks.
           - name: Windows
             os: windows-latest
             race: ""
-            tags: menubar
 
     steps:
       - uses: actions/checkout@v4
@@ -96,13 +96,6 @@ jobs:
         shell: bash
         run: go test ${{ matrix.race }} -timeout 15m -coverprofile=coverage.out -covermode=atomic -count=1 ./...
 
-      # The tray companion is compiled only with -tags menubar.
-      - name: Test tray packages
-        shell: bash
-        env:
-          CGO_LDFLAGS: ${{ runner.os == 'macOS' && '-framework UniformTypeIdentifiers' || '' }}
-        run: go test ${{ matrix.race }} -timeout 15m -tags ${{ matrix.tags }} -count=1 ./internal/menubar ./internal/web ./cmd/onwatch
-
       - name: Upload coverage to Codecov
         if: runner.os == 'Linux'
         uses: codecov/codecov-action@v4
@@ -112,6 +105,35 @@ jobs:
           verbose: true
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  # The tagged suite repeats web tests. Give it its own runner and job budget:
+  # on macOS the base suite plus tagged suite can exceed 30 minutes together.
+  test-tray:
+    name: Test tray (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest, race: "-race" }
+          - { name: macOS, os: macos-15, race: "-race" }
+          # The race detector needs cgo, which the Windows runner lacks.
+          - { name: Windows, os: windows-latest, race: "" }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test tray packages
+        shell: bash
+        env:
+          CGO_LDFLAGS: ${{ runner.os == 'macOS' && '-framework UniformTypeIdentifiers' || '' }}
+        run: go test ${{ matrix.race }} -timeout 15m -tags menubar -count=1 ./internal/menubar ./internal/web ./cmd/onwatch
 
   # Alpine is what the shell Docker image runs on: musl libc and busybox
   # instead of glibc and coreutils.
@@ -321,7 +343,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [lint, test, test-alpine, build, e2e, installer, docker, nix]
+    needs: [lint, test, test-tray, test-alpine, build, e2e, installer, docker, nix]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
