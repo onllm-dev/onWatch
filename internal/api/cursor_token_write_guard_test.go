@@ -201,40 +201,52 @@ func TestWriteCursorTokensToSQLite_WaitsOutBriefLock(t *testing.T) {
 	setGuardStateValue(t, dbPath, cursorAccessTokenKey, createTestJWT("auth0|desktop_user", 1735689600))
 	setGuardStateValue(t, dbPath, cursorRefreshTokenKey, "old-refresh")
 
-	holder, err := sql.Open("sqlite", dbPath)
+	// The waiting writer can briefly hold a shared lock while acquiring its
+	// transaction. Let the holder's commit wait for it too, rather than fail
+	// spuriously with SQLITE_BUSY under scheduler contention.
+	holder, err := sql.Open("sqlite", cursorStateDBURI(dbPath, "mode=rw&_pragma=busy_timeout(3000)"))
 	if err != nil {
 		t.Fatalf("open holder: %v", err)
 	}
 	defer holder.Close()
 	holder.SetMaxOpenConns(1)
 
-	held := make(chan struct{})
-	release := make(chan struct{})
+	held := make(chan error, 1)
 	done := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		tx, err := holder.BeginTx(ctx, nil)
 		if err != nil {
-			done <- err
+			held <- err
 			return
 		}
 		if _, err := tx.Exec("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", "lock-probe", "x"); err != nil {
 			_ = tx.Rollback()
-			done <- err
+			held <- err
 			return
 		}
-		close(held)
+		held <- nil
 		time.Sleep(200 * time.Millisecond)
-		close(release)
 		done <- tx.Commit()
 	}()
 
-	<-held
+	select {
+	case holdErr := <-held:
+		if holdErr != nil {
+			t.Fatalf("acquire holder lock: %v", holdErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out acquiring holder lock")
+	}
 	err = writeCursorTokensToSQLite(dbPath, createTestJWT("auth0|desktop_user", 1735699600), "new-refresh")
-	<-release
-	if holdErr := <-done; holdErr != nil {
-		t.Fatalf("lock holder: %v", holdErr)
+	select {
+	case holdErr := <-done:
+		if holdErr != nil {
+			t.Fatalf("lock holder: %v", holdErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out releasing holder lock")
 	}
 	if err != nil {
 		t.Fatalf("write failed against a brief lock: %v", err)
