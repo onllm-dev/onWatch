@@ -38,9 +38,10 @@ internal/
 
 ```bash
 ./app.sh --build            # Build production binary
-./app.sh --test             # Run all tests with race detection and coverage
+./app.sh --test             # Run Go tests with race detection and coverage
+./app.sh --test-frontend    # Run the dashboard JS tests (vitest; opt-in, needs node)
 ./app.sh --smoke            # Quick validation: vet + build check + short tests
-go test -race ./... && go vet ./...   # Pre-commit (mandatory)
+go test -race ./... && go vet ./...   # Pre-commit (mandatory for Go)
 ```
 
 **Nix (alternative to app.sh, for build + dev shell):**
@@ -61,11 +62,11 @@ Dashboard JS tests run under vitest from `internal/web/frontend/`, next to the m
 > Node is only needed to run these tests, never to build: esbuild is a Go tool, so `./app.sh --build` and `--generate` need no node.
 
 ```bash
-cd internal/web/frontend && npm ci   # once, and when package-lock.json changes
+cd internal/web/frontend && npm ci --ignore-scripts   # once, and when package-lock.json changes
 npm test                             # vitest run
 ```
 
-`./app.sh --test` runs them after the Go suite, and skips them with a warning when npm is missing or node is older than 22.12 (the floor of vitest 5); CI runs them in the `Frontend tests` job on node 24. `legacy.js` has no exports yet, so a test imports it for its side effects and reads the functions it needs from `globalThis`: to test a new one, add its name to the `Object.assign(globalThis, ...)` block in `legacy.js` and run `./app.sh --generate` (or `go generate ./internal/web`). The tests read `legacy.js` itself, not the bundle; regenerating keeps the committed `static/app.js` in step, which CI checks. They run in vitest's `vmThreads` pool, so each file gets a fresh vm context: don't compare Node built-ins across the realm boundary (`instanceof Error` / `Array`), and `vmMemoryLimit` is the knob if the run starts recycling workers.
+The Go pre-commit line above no longer covers these tests, so run `./app.sh --test-frontend` (or `--release`, which runs them too) when touching `internal/web/frontend/`. They are opt-in on purpose: `--test` stays Go only because npm runs as the developer, with access to the Keychain, `~/.claude` and provider API keys. `internal/web/frontend/.npmrc` sets `ignore-scripts=true` and CI installs with `npm ci --ignore-scripts`. `--test-frontend` fails clearly when npm is missing or node is older than 22.12 (the floor of vitest 5); CI runs them in the `Frontend tests` job on node 24. `legacy.js` has no exports yet, so a test imports it for its side effects and reads the functions it needs from `globalThis`: to test a new one, add its name to the `Object.assign(globalThis, ...)` block in `legacy.js` and run `./app.sh --generate` (or `go generate ./internal/web`). The tests read `legacy.js` itself, not the bundle; regenerating keeps the committed `static/app.js` in step, which CI checks. They run in vitest's `vmThreads` pool, so each file gets a fresh vm context: don't compare Node built-ins across the realm boundary (`instanceof Error` / `Array`), and `vmMemoryLimit` is the knob if the run starts recycling workers.
 
 ## Guardrails
 
