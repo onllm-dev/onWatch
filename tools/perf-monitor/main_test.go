@@ -90,6 +90,12 @@ func init() {
 // process that exits cleanly on os.Interrupt, like the onWatch daemon.
 const idleHelperEnv = "PERF_MONITOR_IDLE_HELPER"
 
+// helperReadyEnv names a file the idle helper creates once its test image is
+// running and its SIGINT handler is installed. startIdleHelperBinary waits for
+// it so the parent never probes or signals the child while exec is still
+// settling.
+const helperReadyEnv = "PERF_MONITOR_HELPER_READY_FILE"
+
 func TestHelperIdleProcess(t *testing.T) {
 	if os.Getenv(idleHelperEnv) != "1" {
 		return
@@ -97,6 +103,13 @@ func TestHelperIdleProcess(t *testing.T) {
 	// Notify also re-enables SIGINT if the test run started with it ignored.
 	interrupted := make(chan os.Signal, 1)
 	signal.Notify(interrupted, os.Interrupt)
+	// Tell the parent we are ready. Running this test means exec has committed
+	// the new image and the kernel has published /proc/<pid>/comm, so the
+	// parent can identify us; Notify above means a signal from now on lands in
+	// the channel instead of the default action.
+	if path := os.Getenv(helperReadyEnv); path != "" {
+		_ = os.WriteFile(path, []byte("ready"), 0o644)
+	}
 	select {
 	case <-interrupted:
 		os.Exit(0)
@@ -134,8 +147,9 @@ func startOnwatchNamedIdleHelper(t *testing.T) (*exec.Cmd, <-chan struct{}) {
 
 func startIdleHelperBinary(t *testing.T, bin string) (*exec.Cmd, <-chan struct{}) {
 	t.Helper()
+	readyFile := filepath.Join(t.TempDir(), "helper-ready")
 	cmd := exec.Command(bin, "-test.run=^TestHelperIdleProcess$")
-	cmd.Env = append(os.Environ(), idleHelperEnv+"=1")
+	cmd.Env = append(os.Environ(), idleHelperEnv+"=1", helperReadyEnv+"="+readyFile)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start helper process: %v", err)
 	}
@@ -144,6 +158,29 @@ func startIdleHelperBinary(t *testing.T, bin string) (*exec.Cmd, <-chan struct{}
 		_ = cmd.Wait()
 		close(exited)
 	}()
+	// Start returns as soon as the child has exec'd, but the kernel publishes
+	// /proc/<pid>/comm a moment later (do_close_on_exec precedes
+	// set_task_comm). Probing or signalling in that window sees the pre-exec
+	// name, so stoponWatch treats the live helper as stale and never stops it.
+	// Wait for the helper's readiness marker: by then its name is visible and
+	// its SIGINT handler is installed.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		select {
+		case <-exited:
+			t.Fatalf("helper process %d exited before reporting readiness", cmd.Process.Pid)
+		default:
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			<-exited
+			t.Fatalf("helper process %d did not report readiness", cmd.Process.Pid)
+		}
+		time.Sleep(time.Millisecond)
+	}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-exited
@@ -363,6 +400,30 @@ func TestIsOnwatchProcess_MatchesExecutableBaseName(t *testing.T) {
 	helper, _ := startOnwatchNamedIdleHelper(t)
 	if !isOnwatchProcess(helper.Process.Pid) {
 		t.Fatalf("a process running %s must be identified as onwatch (name %q)", onwatchBinaryName, processCommandName(helper.Process.Pid))
+	}
+}
+
+// startIdleHelperBinary must not return until the helper is executing its own
+// test image. stoponWatch identifies a process through /proc/<pid>/comm, and
+// the kernel publishes that name just after exec, not when Start returns. This
+// is the invariant that failed as an Alpine-only flake: the helper was probed
+// before its name settled, looked stale, and was never signalled.
+func TestStartIdleHelper_ReadyWhenReturned(t *testing.T) {
+	helper, exited := startOnwatchNamedIdleHelper(t)
+
+	if !isProcessRunning(helper.Process.Pid) {
+		t.Fatalf("expected helper %d to be running once start returns", helper.Process.Pid)
+	}
+	if !isOnwatchProcess(helper.Process.Pid) {
+		t.Fatalf("helper %d is not yet onwatch at return (name %q)", helper.Process.Pid, processCommandName(helper.Process.Pid))
+	}
+	if err := stopProcess(helper.Process); err != nil {
+		t.Fatalf("signal helper: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("helper %d did not stop after SIGINT", helper.Process.Pid)
 	}
 }
 
@@ -606,7 +667,8 @@ func TestStopOnWatch_ValidPIDFileSignalsProcess(t *testing.T) {
 	select {
 	case <-exited:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("expected helper process %d to be stopped", helper.Process.Pid)
+		t.Fatalf("expected helper process %d to be stopped (running=%v name=%q)",
+			helper.Process.Pid, isProcessRunning(helper.Process.Pid), processCommandName(helper.Process.Pid))
 	}
 	if isProcessRunning(helper.Process.Pid) {
 		t.Fatalf("expected helper process %d to be gone", helper.Process.Pid)
