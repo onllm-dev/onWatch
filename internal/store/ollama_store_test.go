@@ -356,3 +356,16 @@ func TestOllamaStore_CycleOriginAndReset(t *testing.T) {
 		t.Fatalf("closed cycle was changed: %+v, %v", oldCycles, err)
 	}
 }
+
+func TestOllamaStore_CycleErrors(t *testing.T) {
+	t.Parallel()
+	s := closedStore(t)
+	defer s.Close()
+
+	if _, _, err := s.QueryOllamaCycleOrigin(&OllamaResetCycle{QuotaName: "monthly"}); err == nil || !strings.Contains(err.Error(), "failed to query ollama cycle origin") {
+		t.Errorf("QueryOllamaCycleOrigin error = %v", err)
+	}
+	if err := s.UpdateOllamaCycleReset("monthly", nil); err == nil || !strings.Contains(err.Error(), "failed to update ollama cycle reset") {
+		t.Errorf("UpdateOllamaCycleReset error = %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package tracker
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
@@ -47,22 +48,23 @@ func NewOllamaTracker(store *store.Store, logger *slog.Logger) *OllamaTracker {
 	}
 }
 
-// Process receives a complete, validated quota set from one poll.
+// Process receives the quotas reported by one poll.
 func (t *OllamaTracker) Process(snapshot *api.OllamaSnapshot) error {
 	if len(snapshot.Quotas) == 0 {
 		return nil
 	}
 
-	present := make(map[string]bool, len(snapshot.Quotas))
-	for _, quota := range snapshot.Quotas {
-		present[quota.Name] = true
-	}
+	credits := slices.ContainsFunc(snapshot.Quotas, func(q api.OllamaQuota) bool {
+		return q.Name == api.OllamaQuotaMonthly
+	})
 	names, err := t.store.QueryAllOllamaQuotaNames()
 	if err != nil {
 		return fmt.Errorf("ollama tracker: list quotas: %w", err)
 	}
 	for _, name := range names {
-		if present[name] {
+		// Credits and usage windows belong to different plans, so a quota of the
+		// other kind is over. A window missing from one response is not.
+		if (name == api.OllamaQuotaMonthly) == credits {
 			continue
 		}
 		cycle, err := t.store.QueryActiveOllamaCycle(name)

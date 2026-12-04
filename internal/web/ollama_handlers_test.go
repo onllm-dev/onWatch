@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -470,5 +471,26 @@ func TestOllamaCurrent_KnownZeroAllowance(t *testing.T) {
 	}
 	if len(history) != 1 || len(history[0].Quotas) != 1 || history[0].Quotas[0]["utilizationUnknown"] != true {
 		t.Fatalf("zero allowance history = %#v", history)
+	}
+}
+
+func TestOllamaSummary_SnapshotReadFailure(t *testing.T) {
+	h, s, dsn := newSharedMemoryMenubarHandler(t, createTestConfigWithOllama())
+	tr := tracker.NewOllamaTracker(s, nil)
+	h.SetOllamaTracker(tr)
+	snap := &api.OllamaSnapshot{Quotas: []api.OllamaQuota{{Name: "monthly", Used: 5, Limit: 100, Utilization: 5}}}
+	insertTestOllamaSnapshot(t, s, time.Now().UTC(), snap)
+	if err := tr.Process(snap); err != nil {
+		t.Fatalf("tracker.Process: %v", err)
+	}
+	if summary := h.buildOllamaSummaryMap(); len(summary) != 1 {
+		t.Fatalf("summary = %#v, want the monthly quota", summary)
+	}
+
+	var logs strings.Builder
+	h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	execSQLOnDSN(t, dsn, "ALTER TABLE ollama_snapshots RENAME TO ollama_snapshots_broken")
+	if summary := h.buildOllamaSummaryMap(); len(summary) != 0 || !strings.Contains(logs.String(), "failed to query latest Ollama snapshot") {
+		t.Fatalf("read failure: summary = %#v, logs = %q; want none and the error logged", summary, logs.String())
 	}
 }

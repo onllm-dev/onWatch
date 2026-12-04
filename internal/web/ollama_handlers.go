@@ -288,14 +288,10 @@ func (h *Handler) buildOllamaCurrentOK() (response map[string]interface{}, readO
 		return qMap
 	}
 
+	// The store returns quotas by name, which the stable sort keeps for ties.
 	latestQuotas := append([]api.OllamaQuota(nil), latest.Quotas...)
 	sort.SliceStable(latestQuotas, func(i, j int) bool {
-		left := ollamaQuotaOrder(latestQuotas[i].Name)
-		right := ollamaQuotaOrder(latestQuotas[j].Name)
-		if left != right {
-			return left < right
-		}
-		return latestQuotas[i].Name < latestQuotas[j].Name
+		return ollamaQuotaOrder(latestQuotas[i].Name) < ollamaQuotaOrder(latestQuotas[j].Name)
 	})
 
 	quotas := make([]interface{}, 0, len(latestQuotas))

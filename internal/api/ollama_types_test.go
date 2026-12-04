@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,27 +129,67 @@ func TestOllamaBalanceZerosAndPercentageUnits(t *testing.T) {
 	}
 }
 
+// A field that some plan does not return must stay unknown instead of failing
+// the whole poll or becoming a reported zero.
+func TestParseOllamaBalanceKeepsQuotasWithMissingFields(t *testing.T) {
+	const (
+		monthly = "monthly 27.5 until 2026-10-15T09:30:00Z"
+		session = "session 25 until 2026-10-01T07:00:00Z"
+		weekly  = "weekly 60 until 2026-10-05T00:00:00Z"
+	)
+	cases := map[string]struct {
+		body          string
+		quotas        []string
+		wantPurchased bool
+	}{
+		"missing purchased":      {strings.Replace(testCreditBalance, `,"purchased":{"balance_usd":25}`, ``, 1), []string{monthly}, false},
+		"null purchased balance": {strings.Replace(testCreditBalance, `"balance_usd":25`, `"balance_usd":null`, 1), []string{monthly}, false},
+		"missing period":         {strings.Replace(testCreditBalance, `,"period":{"from":"2026-09-15T09:30:00Z","until":"2026-10-15T09:30:00Z"}`, ``, 1), []string{"monthly 27.5 until unknown"}, true},
+		"missing period end":     {strings.Replace(testCreditBalance, `,"until":"2026-10-15T09:30:00Z"`, ``, 1), []string{"monthly 27.5 until unknown"}, true},
+		"missing weekly window":  {strings.Replace(testLegacyBalance, `,"weekly":{"remaining_percent":40,"resets_at":"2026-10-05T00:00:00Z"}`, ``, 1), []string{session}, true},
+		"null session percent":   {strings.Replace(testLegacyBalance, `"remaining_percent":75`, `"remaining_percent":null`, 1), []string{weekly}, true},
+		"null session reset":     {strings.Replace(testLegacyBalance, `"resets_at":"2026-10-01T07:00:00Z"`, `"resets_at":null`, 1), []string{"session 25 until unknown", weekly}, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			balance, err := ParseOllamaBalance([]byte(tc.body))
+			if err != nil {
+				t.Fatalf("ParseOllamaBalance(%s): %v", tc.body, err)
+			}
+			snap := BuildOllamaSnapshot(balance, nil, nil, "", time.Now())
+			var quotas []string
+			for _, q := range snap.Quotas {
+				until := "unknown"
+				if q.ResetsAt != nil {
+					until = q.ResetsAt.Format(time.RFC3339)
+				}
+				quotas = append(quotas, fmt.Sprintf("%s %v until %s", q.Name, q.Used, until))
+			}
+			if !slices.Equal(quotas, tc.quotas) {
+				t.Errorf("quotas = %q, want %q", quotas, tc.quotas)
+			}
+			if got := snap.PurchasedBalanceUSD != nil; got != tc.wantPurchased {
+				t.Errorf("purchased balance known = %v, want %v", got, tc.wantPurchased)
+			}
+		})
+	}
+}
+
 func TestParseOllamaBalanceRejectsInvalidShapes(t *testing.T) {
 	cases := map[string]string{
 		"invalid json":           `{`,
 		"null":                   `null`,
 		"empty":                  `{}`,
 		"old response":           `{"activity":{"cost":"1"},"limits":{"monthly":{"usage":5}}}`,
-		"missing purchased":      `{"included":{"balance_usd":1,"allowance_usd":2,"period":{"from":"2026-01-01T00:00:00Z","until":"2026-02-01T00:00:00Z"}}}`,
-		"missing purchased zero": `{"included":{"balance_usd":1,"allowance_usd":2,"period":{"from":"2026-01-01T00:00:00Z","until":"2026-02-01T00:00:00Z"}},"purchased":{}}`,
 		"bad amount type":        `{"included":{"balance_usd":"1","allowance_usd":2,"period":{"from":"2026-01-01T00:00:00Z","until":"2026-02-01T00:00:00Z"}},"purchased":{"balance_usd":0}}`,
 		"missing allowance":      `{"included":{"balance_usd":1,"period":{"from":"2026-01-01T00:00:00Z","until":"2026-02-01T00:00:00Z"}},"purchased":{"balance_usd":0}}`,
 		"null included balance":  strings.Replace(testCreditBalance, `"balance_usd":72.5`, `"balance_usd":null`, 1),
 		"null allowance":         strings.Replace(testCreditBalance, `"allowance_usd":100`, `"allowance_usd":null`, 1),
-		"null purchased balance": strings.Replace(testCreditBalance, `"balance_usd":25`, `"balance_usd":null`, 1),
-		"null legacy percent":    strings.Replace(testLegacyBalance, `"remaining_percent":75`, `"remaining_percent":null`, 1),
-		"null legacy reset":      strings.Replace(testLegacyBalance, `"resets_at":"2026-10-01T07:00:00Z"`, `"resets_at":null`, 1),
 		"inverted period":        `{"included":{"balance_usd":1,"allowance_usd":2,"period":{"from":"2026-02-01T00:00:00Z","until":"2026-01-01T00:00:00Z"}},"purchased":{"balance_usd":0}}`,
 		"invalid date":           `{"included":{"balance_usd":1,"allowance_usd":2,"period":{"from":"bad","until":"2026-02-01T00:00:00Z"}},"purchased":{"balance_usd":0}}`,
-		"only session":           `{"included":{"session":{"remaining_percent":0,"resets_at":"2026-10-01T07:00:00Z"}},"purchased":{"balance_usd":0}}`,
-		"missing percent":        `{"included":{"session":{"resets_at":"2026-10-01T07:00:00Z"},"weekly":{"remaining_percent":0,"resets_at":"2026-10-01T07:00:00Z"}},"purchased":{"balance_usd":0}}`,
 		"negative percent":       strings.Replace(testLegacyBalance, `"remaining_percent":75`, `"remaining_percent":-1`, 1),
 		"percent above 100":      strings.Replace(testLegacyBalance, `"remaining_percent":75`, `"remaining_percent":101`, 1),
+		"only purchased balance": `{"purchased":{"balance_usd":25}}`,
 		"mixed shapes":           strings.Replace(testCreditBalance, `"balance_usd":72.5`, `"session":{"remaining_percent":75,"resets_at":"2026-10-01T07:00:00Z"},"balance_usd":72.5`, 1),
 	}
 	for name, body := range cases {
@@ -193,6 +235,7 @@ func TestParseOllamaUsageRejectsInvalidHistory(t *testing.T) {
 		"missing grouping":     strings.Replace(testUsageHistory, `"groups":[{"model":"alpha","request_count":6,"usage_usd":0.0066}]`, `"not_groups":[]`, 1),
 		"missing model":        strings.Replace(testUsageHistory, `"model":"alpha",`, ``, 1),
 		"missing group count":  strings.Replace(testUsageHistory, `"model":"alpha","request_count":12,`, `"model":"alpha",`, 1),
+		"invalid remainder":    strings.Replace(testUsageHistory, `"remainder":{"request_count":2,`, `"remainder":{`, 1),
 		"missing buckets":      `{"range":"7d","scope":"self","granularity":"day","from":"2026-09-24T00:00:00Z","until":"2026-10-01T02:30:00Z","totals":{"request_count":0}}`,
 		"missing bucket time":  strings.Replace(testUsageHistory, `"from":"2026-09-30T00:00:00Z",`, ``, 1),
 		"string not number":    strings.Replace(testUsageHistory, `"usage_usd":0.0268`, `"usage_usd":"0.0268"`, 1),
@@ -228,6 +271,17 @@ func TestOllamaApplyResetAnchorPreservesProviderReset(t *testing.T) {
 	}
 	var nilSnap *OllamaSnapshot
 	nilSnap.ApplyResetAnchor(anchor)
+}
+
+func TestOllamaResetDayBeyondEndOfMonth(t *testing.T) {
+	now := testOllamaTime(t, "2026-09-10T00:00:00Z")
+	anchor := OllamaResetAnchor(31, nil, now)
+	if anchor == nil {
+		t.Fatal("reset day 31 must give an anchor in every month")
+	}
+	if got := OllamaNextReset(*anchor, now); !got.Equal(testOllamaTime(t, "2026-09-30T00:00:00Z")) {
+		t.Errorf("next reset = %v, want the last day of September", got)
+	}
 }
 
 func TestOllamaNextReset(t *testing.T) {

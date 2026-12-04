@@ -134,8 +134,8 @@ func (c *OllamaClient) FetchSnapshot(ctx context.Context) (*OllamaSnapshot, erro
 		c.logger.Warn("Ollama usage history unavailable this poll", "error", err)
 	} else if parsed, perr := ParseOllamaUsage(usageBody); perr != nil {
 		c.logger.Warn("Ollama usage history returned unexpected JSON")
-	} else if parsed.Range != "7d" || parsed.Scope != "self" || parsed.GroupBy != "model" {
-		c.logger.Warn("Ollama usage history returned an unexpected range, scope or grouping")
+	} else if parsed.Range != "7d" || parsed.GroupBy != "model" {
+		c.logger.Warn("Ollama usage history returned an unexpected range or grouping")
 	} else {
 		usage = parsed
 		validUsageBody = json.RawMessage(usageBody)
@@ -154,13 +154,11 @@ func (c *OllamaClient) FetchSnapshot(ctx context.Context) (*OllamaSnapshot, erro
 		me = parsed
 	}
 
-	raw, err := json.Marshal(struct {
+	// Cannot fail: both bodies were already parsed as JSON.
+	raw, _ := json.Marshal(struct {
 		Balance json.RawMessage `json:"balance"`
 		Usage   json.RawMessage `json:"usage,omitempty"`
 	}{Balance: json.RawMessage(balanceBody), Usage: validUsageBody})
-	if err != nil {
-		return nil, fmt.Errorf("%w: encode snapshot: %v", ErrOllamaInvalidResponse, err)
-	}
 	snap := BuildOllamaSnapshot(balance, usage, me, string(raw), c.now())
 	applyOllamaOverrides(snap, c.monthlyLimit, c.resetDay)
 	return snap, nil

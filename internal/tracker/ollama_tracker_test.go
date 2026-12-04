@@ -1,7 +1,10 @@
 package tracker
 
 import (
+	"database/sql"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -410,5 +413,129 @@ func TestOllamaTracker_ResetTimeCorrectionAndStaleDeadline(t *testing.T) {
 	}
 	if len(notifications) != 1 {
 		t.Fatalf("expected one confirmed reset, got %v", notifications)
+	}
+}
+
+// Session and weekly windows end at fixed times, whatever the usage. The times
+// come from a real /api/balance response.
+func TestOllamaTracker_SessionClosesAtItsFixedBoundary(t *testing.T) {
+	s := newTestOllamaStore(t)
+	tr := NewOllamaTracker(s, nil)
+	var notifications []string
+	tr.SetOnReset(func(q string) { notifications = append(notifications, q) })
+	boundary := time.Date(2026, 10, 8, 19, 0, 0, 0, time.UTC)
+	nextBoundary := boundary.Add(5 * time.Hour)
+	weeklyReset := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC)
+	weekly := api.OllamaQuota{Name: "weekly", Utilization: 41, ResetsAt: &weeklyReset}
+
+	saveAndTrackOllama(t, s, tr, ollamaTrackerSnapshot(boundary.Add(-time.Minute), ollamaWindowsRaw, true,
+		api.OllamaQuota{Name: "session", Utilization: 60, ResetsAt: &boundary}, weekly))
+	saveAndTrackOllama(t, s, tr, ollamaTrackerSnapshot(boundary.Add(time.Minute), ollamaWindowsRaw, true,
+		api.OllamaQuota{Name: "session", Utilization: 0, ResetsAt: &nextBoundary}, weekly))
+
+	if len(notifications) != 1 || notifications[0] != "session" {
+		t.Errorf("reset notifications = %v, want [session]", notifications)
+	}
+	sessions, err := s.QueryOllamaCycleHistory("session")
+	if err != nil || len(sessions) != 1 || !sessions[0].CycleEnd.Equal(boundary) || sessions[0].PeakUtilization != 60 {
+		t.Errorf("closed sessions = %+v, %v; want one ending at %v", sessions, err, boundary)
+	}
+	weeks, err := s.QueryOllamaCycleHistory("weekly")
+	if err != nil || len(weeks) != 0 {
+		t.Errorf("closed weeks = %+v, %v; want none", weeks, err)
+	}
+}
+
+// A quota missing from one response is not proof that the plan dropped it.
+func TestOllamaTracker_MissingQuotaKeepsItsCycle(t *testing.T) {
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	reset := start.Add(5 * time.Hour)
+	monthly := api.OllamaQuota{Name: "monthly", Utilization: 10, ResetsAt: &reset}
+	session := api.OllamaQuota{Name: "session", Utilization: 20, ResetsAt: &reset}
+	weekly := api.OllamaQuota{Name: "weekly", Utilization: 30, ResetsAt: &reset}
+
+	for _, tc := range []struct {
+		missing     string
+		first, next []api.OllamaQuota
+	}{
+		{"monthly", []api.OllamaQuota{monthly}, nil},
+		{"weekly", []api.OllamaQuota{session, weekly}, []api.OllamaQuota{session}},
+	} {
+		t.Run(tc.missing, func(t *testing.T) {
+			s := newTestOllamaStore(t)
+			tr := NewOllamaTracker(s, nil)
+			saveAndTrackOllama(t, s, tr, ollamaTrackerSnapshot(start, ollamaWindowsRaw, true, tc.first...))
+			before, err := s.QueryActiveOllamaCycle(tc.missing)
+			if err != nil || before == nil {
+				t.Fatalf("first cycle = %+v, %v", before, err)
+			}
+			saveAndTrackOllama(t, s, tr, ollamaTrackerSnapshot(start.Add(time.Minute), ollamaWindowsRaw, true, tc.next...))
+			after, err := s.QueryActiveOllamaCycle(tc.missing)
+			if err != nil || after == nil || after.ID != before.ID {
+				t.Errorf("cycle = %+v, %v; want cycle %d still open", after, err, before.ID)
+			}
+		})
+	}
+}
+
+// Every database failure must reach the caller, and none may announce a reset.
+func TestOllamaTracker_StoreErrors(t *testing.T) {
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	boundary, nextBoundary := start.Add(5*time.Hour), start.Add(10*time.Hour)
+	session := func(at time.Time, used float64, reset time.Time) *api.OllamaSnapshot {
+		return ollamaTrackerSnapshot(at, ollamaWindowsRaw, true, api.OllamaQuota{Name: "session", Utilization: used, ResetsAt: &reset})
+	}
+	monthly := func(at time.Time, raw string, balance bool) *api.OllamaSnapshot {
+		return ollamaTrackerSnapshot(at, raw, balance, api.OllamaQuota{Name: "monthly", Utilization: 10, ResetsAt: &boundary})
+	}
+	refuse := func(event string) string {
+		return `CREATE TRIGGER refuse BEFORE ` + event + ` ON ollama_reset_cycles BEGIN SELECT RAISE(ABORT, 'refused'); END`
+	}
+	first, later := session(start, 10, boundary), start.Add(time.Minute)
+
+	for _, tc := range []struct {
+		name  string
+		saved *api.OllamaSnapshot // processed before the database breaks
+		fault string
+		next  *api.OllamaSnapshot
+		want  string
+	}{
+		{"list quotas", nil, `ALTER TABLE ollama_reset_cycles RENAME TO gone`, first, "list quotas"},
+		{"read previous plan", monthly(start, ollamaCreditRaw, true), `ALTER TABLE ollama_reset_cycles RENAME COLUMN resets_at TO gone`, session(later, 10, boundary), "monthly: query active cycle"},
+		{"close previous plan", monthly(start, ollamaCreditRaw, true), refuse("UPDATE OF cycle_end"), session(later, 10, boundary), "monthly: close unavailable quota"},
+		{"create first cycle", nil, refuse("INSERT"), first, "failed to create cycle"},
+		{"set initial peak", nil, refuse("UPDATE OF peak_utilization"), first, "failed to set initial peak"},
+		{"read cycle origin", first, `ALTER TABLE ollama_quota_values RENAME TO gone`, session(later, 20, boundary), "failed to query cycle origin"},
+		{"close old-format cycle", monthly(start, ollamaOldRaw, false), refuse("UPDATE OF cycle_end"), monthly(later, ollamaCreditRaw, true), "failed to close legacy cycle"},
+		{"close finished window", first, refuse("UPDATE OF cycle_end"), session(boundary.Add(time.Minute), 0, nextBoundary), "failed to close cycle"},
+		{"open next window", first, refuse("INSERT"), session(boundary.Add(time.Minute), 0, nextBoundary), "failed to create cycle"},
+		{"correct reset time", first, refuse("UPDATE OF resets_at"), session(later, 10, boundary.Add(time.Minute)), "failed to update reset time"},
+		{"update usage", first, refuse("UPDATE OF peak_utilization"), session(later, 20, boundary), "failed to update cycle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ollama.db")
+			s, err := store.New(path)
+			if err != nil {
+				t.Fatalf("store.New: %v", err)
+			}
+			defer s.Close()
+			tr := NewOllamaTracker(s, nil)
+			tr.SetOnReset(func(q string) { t.Errorf("reset of %s announced despite the failure", q) })
+			if tc.saved != nil {
+				saveAndTrackOllama(t, s, tr, tc.saved)
+			}
+
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatalf("sql.Open: %v", err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(tc.fault); err != nil {
+				t.Fatalf("%s: %v", tc.fault, err)
+			}
+			if err := tr.Process(tc.next); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Process error = %v, want one containing %q", err, tc.want)
+			}
+		})
 	}
 }

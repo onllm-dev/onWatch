@@ -88,6 +88,8 @@ type OllamaBalancePeriod struct {
 	Until time.Time `json:"until"` // exclusive
 }
 
+// OllamaLegacyBalance is a session or weekly window. Windows end at fixed times
+// (every 5 hours, and Monday 00:00 UTC), so ResetsAt does not move with usage.
 type OllamaLegacyBalance struct {
 	RemainingPercent *float64  `json:"remaining_percent"`
 	ResetsAt         time.Time `json:"resets_at"`
@@ -97,36 +99,31 @@ type OllamaPurchasedBalance struct {
 	BalanceUSD *float64 `json:"balance_usd"`
 }
 
-// ParseOllamaBalance validates both documented shapes without converting an
-// absent amount into a reported zero. Unknown fields are left to the raw JSON.
+// ParseOllamaBalance accepts both documented shapes. Only the amounts that make
+// up a quota are required: any other missing field stays unknown, so it neither
+// fails the poll nor becomes a reported zero.
 func ParseOllamaBalance(data []byte) (*OllamaBalanceResponse, error) {
 	var resp OllamaBalanceResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, err
 	}
-	if resp.Purchased.BalanceUSD == nil {
-		return nil, fmt.Errorf("missing purchased.balance_usd")
-	}
 	i := resp.Included
-	credits := i.BalanceUSD != nil || i.AllowanceUSD != nil || i.Period != nil
-	legacy := i.Session != nil || i.Weekly != nil
-	if credits == legacy {
-		return nil, fmt.Errorf("included must contain either credits or session and weekly windows")
+	credits := i.BalanceUSD != nil && i.AllowanceUSD != nil
+	windows := false
+	for name, window := range map[string]*OllamaLegacyBalance{"session": i.Session, "weekly": i.Weekly} {
+		if window == nil || window.RemainingPercent == nil {
+			continue
+		}
+		if *window.RemainingPercent < 0 || *window.RemainingPercent > 100 {
+			return nil, fmt.Errorf("included.%s.remaining_percent outside 0-100", name)
+		}
+		windows = true
 	}
-	if credits {
-		if i.BalanceUSD == nil || i.AllowanceUSD == nil || i.Period == nil ||
-			i.Period.From.IsZero() || i.Period.Until.IsZero() || !i.Period.Until.After(i.Period.From) {
-			return nil, fmt.Errorf("incomplete included credit balance or period")
-		}
-	} else {
-		for name, window := range map[string]*OllamaLegacyBalance{"session": i.Session, "weekly": i.Weekly} {
-			if window == nil || window.RemainingPercent == nil || window.ResetsAt.IsZero() {
-				return nil, fmt.Errorf("incomplete included.%s", name)
-			}
-			if *window.RemainingPercent < 0 || *window.RemainingPercent > 100 {
-				return nil, fmt.Errorf("included.%s.remaining_percent outside 0-100", name)
-			}
-		}
+	if credits == windows {
+		return nil, fmt.Errorf("included must contain either credits or usage windows")
+	}
+	if p := i.Period; p != nil && !p.Until.IsZero() && !p.Until.After(p.From) {
+		return nil, fmt.Errorf("included period ends before it starts")
 	}
 	return &resp, nil
 }
@@ -251,6 +248,14 @@ func ParseOllamaMe(data []byte) (*OllamaMeResponse, error) {
 	return &resp, nil
 }
 
+// ollamaReportedReset returns nil when the API did not report a reset time.
+func ollamaReportedReset(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
 // BuildOllamaSnapshot combines current balance with optional usage history
 // and account information. Usage costs are not necessarily extra charges.
 func BuildOllamaSnapshot(balance *OllamaBalanceResponse, usage *OllamaUsageResponse, me *OllamaMeResponse, rawJSON string, capturedAt time.Time) *OllamaSnapshot {
@@ -263,17 +268,20 @@ func BuildOllamaSnapshot(balance *OllamaBalanceResponse, usage *OllamaUsageRespo
 	if balance != nil {
 		snap.PurchasedBalanceUSD = balance.Purchased.BalanceUSD
 		i := balance.Included
-		if i.BalanceUSD != nil && i.AllowanceUSD != nil && i.Period != nil {
+		if i.BalanceUSD != nil && i.AllowanceUSD != nil {
 			snap.MonthlyLimitUSD = *i.AllowanceUSD
 			snap.MonthlyUsedUSD = *i.AllowanceUSD - *i.BalanceUSD
 			util := 0.0
 			if snap.MonthlyLimitUSD > 0 {
 				util = snap.MonthlyUsedUSD / snap.MonthlyLimitUSD * 100
 			}
-			reset := i.Period.Until
+			var reset *time.Time
+			if i.Period != nil {
+				reset = ollamaReportedReset(i.Period.Until)
+			}
 			snap.Quotas = append(snap.Quotas, OllamaQuota{
 				Name: OllamaQuotaMonthly, Used: snap.MonthlyUsedUSD, Limit: snap.MonthlyLimitUSD,
-				Utilization: util, Format: OllamaQuotaFormatCurrency, ResetsAt: &reset,
+				Utilization: util, Format: OllamaQuotaFormatCurrency, ResetsAt: reset,
 			})
 		} else {
 			for _, item := range []struct {
@@ -284,10 +292,9 @@ func BuildOllamaSnapshot(balance *OllamaBalanceResponse, usage *OllamaUsageRespo
 					continue
 				}
 				used := 100 - *item.window.RemainingPercent
-				reset := item.window.ResetsAt
 				snap.Quotas = append(snap.Quotas, OllamaQuota{
 					Name: item.name, Used: used, Limit: 100, Utilization: used,
-					Format: OllamaQuotaFormatPercent, ResetsAt: &reset,
+					Format: OllamaQuotaFormatPercent, ResetsAt: ollamaReportedReset(item.window.ResetsAt),
 				})
 			}
 		}

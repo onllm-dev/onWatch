@@ -342,6 +342,7 @@ func TestOllamaClient_BalanceErrors(t *testing.T) {
 		{"empty object", http.StatusOK, `{}`, ErrOllamaInvalidResponse},
 		{"old usage shape", http.StatusOK, ollamaOldUsageFixture, ErrOllamaInvalidResponse},
 		{"wrong included type", http.StatusOK, `{"included":"not an object","purchased":{"balance_usd":0}}`, ErrOllamaInvalidResponse},
+		{"oversized body", http.StatusOK, ollamaBalanceFixture + strings.Repeat(" ", ollamaMaxBodyBytes), ErrOllamaInvalidResponse},
 		{"invalid timestamp", http.StatusOK, `{"included":{"balance_usd":1,"allowance_usd":2,"period":{"from":"bad","until":"2026-10-15T09:30:00Z"}},"purchased":{"balance_usd":0}}`, ErrOllamaInvalidResponse},
 	}
 	for _, tc := range cases {
@@ -369,6 +370,8 @@ func TestOllamaClient_UsageFailureIsNonFatal(t *testing.T) {
 		{"unavailable", ollamaTestReply{http.StatusServiceUnavailable, `{}`}},
 		{"malformed json", ollamaOK(`not json`)},
 		{"old usage shape", ollamaOK(ollamaOldUsageFixture)},
+		{"other range", ollamaOK(strings.Replace(ollamaUsageFixture, `"range":"7d"`, `"range":"30d"`, 1))},
+		{"not grouped by model", ollamaOK(strings.Replace(ollamaUsageFixture, `"group_by":"model",`, ``, 1))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -390,6 +393,20 @@ func TestOllamaClient_UsageFailureIsNonFatal(t *testing.T) {
 			assertOllamaRawJSON(t, snap.RawJSON, ollamaBalanceFixture, "")
 		})
 	}
+}
+
+// Team members share one balance, so team-wide history is as valid as their own.
+func TestOllamaClient_AcceptsTeamUsage(t *testing.T) {
+	usage := strings.Replace(ollamaUsageFixture, `"scope":"self"`, `"scope":"team"`, 1)
+	srv, _ := newOllamaTestServer(t, ollamaOK(ollamaBalanceFixture), ollamaOK(usage), ollamaOK(ollamaMeFixture))
+	snap, err := newOllamaSyntheticClient(srv.URL).FetchSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("FetchSnapshot: %v", err)
+	}
+	if snap.Usage == nil || snap.Usage.Scope != "team" || len(snap.Models) != 2 {
+		t.Errorf("team usage was dropped: usage %+v, models %+v", snap.Usage, snap.Models)
+	}
+	assertOllamaRawJSON(t, snap.RawJSON, ollamaBalanceFixture, usage)
 }
 
 func TestOllamaClient_MeFailureIsNonFatal(t *testing.T) {

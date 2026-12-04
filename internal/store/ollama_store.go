@@ -312,20 +312,18 @@ func (s *Store) UpdateOllamaCycle(quotaName string, peak, delta float64) error {
 	return nil
 }
 
-// QueryOllamaCycleOrigin reports whether the first snapshot in a cycle has a
-// valid current balance response. found is false if no matching snapshot exists.
+// QueryOllamaCycleOrigin reports whether the first snapshot in the active cycle
+// has a valid current balance response. found is false if no matching snapshot
+// exists.
 func (s *Store) QueryOllamaCycleOrigin(cycle *OllamaResetCycle) (newFormat, found bool, err error) {
-	query := `SELECT s.raw_json FROM ollama_snapshots s
-		JOIN ollama_quota_values qv ON qv.snapshot_id = s.id
-		WHERE qv.quota_name = ? AND s.captured_at >= ?`
-	args := []interface{}{cycle.QuotaName, cycle.CycleStart.Format(time.RFC3339Nano)}
-	if cycle.CycleEnd != nil {
-		query += ` AND s.captured_at < ?`
-		args = append(args, cycle.CycleEnd.Format(time.RFC3339Nano))
-	}
-	query += ` ORDER BY s.captured_at, s.id LIMIT 1`
 	var raw string
-	if err := s.db.QueryRow(query, args...).Scan(&raw); err == sql.ErrNoRows {
+	if err := s.db.QueryRow(
+		`SELECT s.raw_json FROM ollama_snapshots s
+		JOIN ollama_quota_values qv ON qv.snapshot_id = s.id
+		WHERE qv.quota_name = ? AND s.captured_at >= ?
+		ORDER BY s.captured_at, s.id LIMIT 1`,
+		cycle.QuotaName, cycle.CycleStart.Format(time.RFC3339Nano),
+	).Scan(&raw); err == sql.ErrNoRows {
 		return false, false, nil
 	} else if err != nil {
 		return false, false, fmt.Errorf("failed to query ollama cycle origin: %w", err)
