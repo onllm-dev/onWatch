@@ -1,11 +1,8 @@
 package web
 
 import (
-	"context"
-	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 // LOW 3: reportPreferredHeight must not let a first report that lands before
@@ -29,11 +26,6 @@ func TestMenubarResizeReportRetriesUntilDelivered(t *testing.T) {
 		if !strings.Contains(html, needle) {
 			t.Fatalf("menubar.html missing resize re-arm wiring %q", needle)
 		}
-	}
-
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for menubar resize test")
 	}
 
 	start := strings.Index(html, "let resizeReportDelivered = false;")
@@ -94,11 +86,5 @@ resizeReportDelivered = false;
 reportPreferredHeight();
 assert.deepEqual(webview2, [{ channel: 'onwatchResize', body: { height: 300 } }]);
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(test)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, test)
 }

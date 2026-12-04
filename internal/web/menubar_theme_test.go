@@ -1,11 +1,8 @@
 package web
 
 import (
-	"context"
-	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The header age must track the newest provider data (latest_at), not the
@@ -22,11 +19,6 @@ func TestMenubarHeaderAgeAndThemeReport(t *testing.T) {
 	// The header must read latest_at, not generated_at.
 	if !strings.Contains(html, "state.snapshot.latest_at") {
 		t.Fatal("menubar.html header age must use snapshot.latest_at")
-	}
-
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for menubar header age test")
 	}
 
 	// applyTheme reports the effective theme through sendNativeAction.
@@ -71,11 +63,5 @@ const document = { documentElement: { setAttribute() {}, style: {} } };
 applyTheme();
 assert.deepEqual(posted, [{ action: "theme", theme: "dark" }]);
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(test)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, test)
 }

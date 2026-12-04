@@ -1,21 +1,13 @@
 package web
 
 import (
-	"context"
-	"os/exec"
-	"strings"
 	"testing"
-	"time"
 )
 
 // Before the first poll Alibaba has no data. The card must say so (like the
 // Gemini, OpenCode, Ollama and Mistral cards) instead of drawing a fabricated
 // 0.0% healthy state.
 func TestAlibabaCardBeforeFirstPollShowsNoData(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required")
-	}
 	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
@@ -57,13 +49,7 @@ renderAlibabaQuotaCards([{name:'five_hour',utilization:12.5,status:'healthy'}], 
 assert(!real.innerHTML.includes('empty-state'),'real data must not render the empty state');
 assert(real.innerHTML.includes('12.5%'),'real data renders its percentage: '+real.innerHTML);
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, script)
 }
 
 // A failed storage read (readOK false) must not replace already-rendered cards

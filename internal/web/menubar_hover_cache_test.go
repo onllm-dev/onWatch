@@ -1,11 +1,8 @@
 package web
 
 import (
-	"context"
-	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 // readMenubarHTML loads the popover page and fails the test when it is missing.
@@ -37,17 +34,7 @@ func menubarSlice(t *testing.T, html, start, end string) string {
 // runMenubarNode executes the given JS with node, skipping when node is absent.
 func runMenubarNode(t *testing.T, script string) {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for menubar hover/cache test")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, script)
 }
 
 // A card that needs the user to act (re-auth, reconnect, browser access) must

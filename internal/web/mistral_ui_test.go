@@ -1,18 +1,11 @@
 package web
 
 import (
-	"context"
-	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestMistralRecoveryUI(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for browser controller tests")
-	}
 	code, err := staticFS.ReadFile("static/mistral-recovery.js")
 	if err != nil {
 		t.Fatal(err)
@@ -82,22 +75,12 @@ global.window = new EventTarget(); global.document = new EventTarget(); document
  assert.equal(loads,1,'new completion must refresh the snapshot');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(test)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, test)
 }
 
 // The quick view must keep working for every provider if the recovery
 // controller script fails to load.
 func TestMenubarSurvivesMissingMistralRecovery(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for browser controller tests")
-	}
 	page, err := staticFS.ReadFile("static/menubar.html")
 	if err != nil {
 		t.Fatal(err)
@@ -117,11 +100,5 @@ assert.equal(mistralRecovery.markup({reason:'no_session',canRetry:true}, 'reconn
 mistralRecovery.grantResult('cancelled'); mistralRecovery.hide();
 mistralRecovery.suspended = false;
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(test)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, test)
 }

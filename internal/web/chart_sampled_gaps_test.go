@@ -1,11 +1,7 @@
 package web
 
 import (
-	"context"
-	"os/exec"
-	"strings"
 	"testing"
-	"time"
 )
 
 // Long ranges arrive sampled in SQL (about 200 evenly spread points), so their
@@ -13,10 +9,6 @@ import (
 // them as a continuous line, still flag a real outage as a gap, plot no
 // metadata fields, and label per-model Anthropic weekly buckets by name.
 func TestChartSampledRangesAreContinuous(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required")
-	}
 	source, err := frontendSource()
 	if err != nil {
 		t.Fatal(err)
@@ -50,11 +42,5 @@ assert.equal(isChartSeriesKey('five_hour'),true);
 // Per-model weekly buckets get a readable label.
 assert.equal(anthropicQuotaLabel('seven_day_scoped_fable'),'Weekly Fable');
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, script)
 }

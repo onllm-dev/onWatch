@@ -1,13 +1,10 @@
 package web
 
 import (
-	"context"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // peakNodeScript loads the shared peak helper under node and runs the given
@@ -15,10 +12,6 @@ import (
 // not need the page's DOM.
 func peakNodeScript(t *testing.T, assertions string) {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for peak-hours tests")
-	}
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate the test file")
@@ -29,13 +22,7 @@ func peakNodeScript(t *testing.T, assertions string) {
 const assert = require('node:assert/strict');
 const peak = require(` + jsStringLiteral(t, scriptPath) + `);
 ` + assertions
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, script)
 }
 
 func TestPeakHoursScheduleBoundaries(t *testing.T) {
@@ -230,10 +217,6 @@ func TestDashboardPeakChipRendering(t *testing.T) {
 	kpiSlice := peakSlice("function renderProviderKPIHTML(", "function sortItemsByPreference(")
 	balanceSlice := peakSlice("function renderBalanceCards(", "function updateBalanceCards(")
 
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for dashboard chip test")
-	}
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate the test file")
@@ -309,13 +292,7 @@ kpi = renderProviderKPIHTML([{ name: "five_hour", cardPercent: 20, status: "heal
 assert.ok(kpi.includes("Off-peak till 37h"), kpi);
 global.Date = RealDate;
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, script)
 }
 
 // The popover header renders the chip next to the provider name and never the
@@ -328,10 +305,6 @@ func TestMenubarPeakChipRendering(t *testing.T) {
 		t.Fatal("menubar.html must not render the removed Anthropic promo tag")
 	}
 
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for popover chip test")
-	}
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate the test file")
@@ -413,11 +386,5 @@ assert.ok(header.includes("provider-updated"));
 assert.ok(header.includes("provider-status-dot"));
 global.Date = RealDate;
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, script)
 }

@@ -1,11 +1,8 @@
 package web
 
 import (
-	"context"
-	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The per-card age label must count from the provider's own last successful
@@ -25,11 +22,6 @@ func TestMenubarProviderAgeLabelCountsFromTimestamp(t *testing.T) {
 		t.Fatal("age label helpers not found in menubar.html")
 	}
 	slice := html[start:end]
-
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node required for menubar age label test")
-	}
 
 	test := `
 const assert = require('node:assert/strict');
@@ -67,11 +59,5 @@ assert.equal(ageLabelFromTimestamp("1999-12-31T23:59:59Z", "5m ago"), "5m");
 assert.equal(ageLabelFromTimestamp("not-a-date", "5m ago"), "5m");
 Date.now = realNow;
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node)
-	cmd.Stdin = strings.NewReader(test)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	}
+	runNodeScript(t, test)
 }
