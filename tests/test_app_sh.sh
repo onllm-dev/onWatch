@@ -52,6 +52,17 @@ EOF
     # codesign is a no-op here, so a host without it behaves the same.
     printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/codesign"
     chmod +x "$WORK/bin/codesign"
+    # Fake node/npm for the dashboard JS tests. npm appends its arguments to
+    # $WORK/npm.log so a test can assert what, if anything, was invoked. node
+    # only answers the version check (exit 0).
+    printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/node"
+    chmod +x "$WORK/bin/node"
+    cat > "$WORK/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$(dirname "$0")/../npm.log"
+exit 0
+EOF
+    chmod +x "$WORK/bin/npm"
     mkdir -p "$WORK/internal/web/frontend"
     printf '// source\n' > "$WORK/internal/web/frontend/main.js"
     git -C "$WORK" init -q
@@ -129,6 +140,36 @@ for change in modified staged deleted untracked no_git; do
     fi
     teardown
 done
+
+# --test is Go only: the dashboard JS tests are opt-in, because local npm runs
+# as the developer with access to the Keychain and API keys.
+setup
+if run_app --test && [ ! -f "$WORK/npm.log" ] && grep -q "test-frontend" "$WORK/out.log"; then
+    pass "--test skips the dashboard JS tests and points at --test-frontend"
+else
+    fail "--test ran npm or missed the --test-frontend hint"; cat "$WORK/out.log"
+fi
+teardown
+
+# --test-frontend runs vitest, installing first with lifecycle scripts disabled.
+setup
+printf '{}\n' > "$WORK/internal/web/frontend/package-lock.json"
+if run_app --test-frontend && grep -q "ci --ignore-scripts" "$WORK/npm.log" && grep -q " test$" "$WORK/npm.log"; then
+    pass "--test-frontend installs without scripts and runs npm test"
+else
+    fail "--test-frontend did not run npm ci --ignore-scripts and npm test"; cat "$WORK/out.log"; [ -f "$WORK/npm.log" ] && cat "$WORK/npm.log"
+fi
+teardown
+
+# --release is a deliberate CI-like path, so it runs the dashboard JS tests too.
+setup
+printf '{}\n' > "$WORK/internal/web/frontend/package-lock.json"
+if run_app --release && grep -q " test$" "$WORK/npm.log"; then
+    pass "--release runs the dashboard JS tests"
+else
+    fail "--release skipped the dashboard JS tests"; cat "$WORK/out.log"; [ -f "$WORK/npm.log" ] && cat "$WORK/npm.log"
+fi
+teardown
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"
