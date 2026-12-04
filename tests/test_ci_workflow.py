@@ -41,5 +41,18 @@ class CITimeBudgetTests(unittest.TestCase):
         self.assertRegex(job("ci-ok"), r"needs: \[[^\]]*\btest-tray\b")
 
 
+class CIFrontendJobTests(unittest.TestCase):
+    def test_ci_gate_requires_frontend_job(self):
+        self.assertRegex(job("ci-ok"), r"needs: \[[^\]]*\bfrontend\b")
+
+    def test_frontend_job_installs_and_tests_the_dashboard_js(self):
+        frontend = job("frontend")
+        self.assertTrue(frontend, "frontend job needs to exist")
+        # npm lifecycle scripts run as the developer with access to their
+        # Keychain and API keys, so the install must never run them.
+        self.assertIn("npm ci --ignore-scripts", frontend)
+        self.assertIn("npm test", frontend)
+
+
 if __name__ == "__main__":
     unittest.main()

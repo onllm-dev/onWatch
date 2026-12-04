@@ -11,6 +11,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# CI only reads the repository. No job needs write access, so request the
+# minimum up front; the Codecov upload authenticates with its own token.
+permissions:
+  contents: read
+
 # A new push to the same PR cancels the older, now-stale run.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -179,7 +184,7 @@ jobs:
 
       - name: Install
         working-directory: internal/web/frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Test
         working-directory: internal/web/frontend
