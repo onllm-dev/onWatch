@@ -176,3 +176,183 @@ func TestOllamaStore_QueryRangeSampledErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestOllamaStore_BalanceAndUsageRoundTrip(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.Close()
+
+	const balanceJSON = `{"included":{"balance_usd":75,"allowance_usd":100,"period":{"from":"2026-11-15T09:30:00Z","until":"2026-12-15T09:30:00Z"}},"purchased":{"balance_usd":7.5}}`
+	const usageJSON = `{"range":"7d","scope":"self","granularity":"day","group_by":"model","from":"2026-11-27T00:00:00Z","until":"2026-12-04T00:00:00Z","totals":{"request_count":8,"usage_usd":42,"groups":[{"model":"example","request_count":8,"usage_usd":3}]},"buckets":[]}`
+	balance, err := api.ParseOllamaBalance([]byte(balanceJSON))
+	if err != nil {
+		t.Fatalf("parse balance: %v", err)
+	}
+	usage, err := api.ParseOllamaUsage([]byte(usageJSON))
+	if err != nil {
+		t.Fatalf("parse usage: %v", err)
+	}
+	raw := `{"balance":` + balanceJSON + `,"usage":` + usageJSON + `}`
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	snap := api.BuildOllamaSnapshot(balance, usage, nil, raw, now)
+	if _, err := s.InsertOllamaSnapshot(snap); err != nil {
+		t.Fatalf("insert snapshot: %v", err)
+	}
+
+	latest, err := s.QueryLatestOllama()
+	if err != nil || latest == nil {
+		t.Fatalf("QueryLatestOllama = %+v, %v", latest, err)
+	}
+	if latest.RawJSON != raw || latest.Balance == nil || latest.Usage == nil {
+		t.Fatalf("balance, usage or raw JSON not restored: %+v", latest)
+	}
+	if latest.PurchasedBalanceUSD == nil || *latest.PurchasedBalanceUSD != 7.5 {
+		t.Fatalf("purchased balance = %v, want 7.5", latest.PurchasedBalanceUSD)
+	}
+	if latest.MonthlyUsedUSD != 25 || latest.MonthlyLimitUSD != 100 || latest.ExtraCostUSD != 0 {
+		t.Fatalf("monthly/extra amounts = %v/%v/%v", latest.MonthlyUsedUSD, latest.MonthlyLimitUSD, latest.ExtraCostUSD)
+	}
+	if latest.ActivityStart == nil || !latest.ActivityStart.Equal(usage.From) || latest.ActivityEnd == nil || !latest.ActivityEnd.Equal(usage.Until) {
+		t.Fatalf("activity period not restored: %v to %v", latest.ActivityStart, latest.ActivityEnd)
+	}
+	if latest.Usage.Totals.UsageUSD == nil || *latest.Usage.Totals.UsageUSD != 42 || len(latest.Models) != 1 || latest.Models[0].Cost != 3 {
+		t.Fatalf("7-day usage/models not restored: %+v / %+v", latest.Usage, latest.Models)
+	}
+	if len(latest.Quotas) != 1 || latest.Quotas[0].Used != 25 || latest.Quotas[0].ResetsAt == nil || !latest.Quotas[0].ResetsAt.Equal(balance.Included.Period.Until) {
+		t.Fatalf("monthly quota not restored: %+v", latest.Quotas)
+	}
+
+	for _, query := range []func(time.Time, time.Time) ([]*api.OllamaSnapshot, error){
+		func(start, end time.Time) ([]*api.OllamaSnapshot, error) { return s.QueryOllamaRange(start, end) },
+		s.QueryOllamaRangeSampled,
+	} {
+		history, err := query(now.Add(-time.Hour), now.Add(time.Hour))
+		if err != nil || len(history) != 1 || len(history[0].Quotas) != 1 || history[0].Quotas[0].Used != 25 {
+			t.Fatalf("history lost monthly quota: %+v, %v", history, err)
+		}
+	}
+}
+
+func TestOllamaStore_LegacyBalanceAndOldRawHistory(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.Close()
+
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	old := &api.OllamaSnapshot{
+		CapturedAt: now.Add(-time.Hour), RawJSON: `{"activity":{"cost":9},"limits":{"monthly":{"usage":5}}}`,
+		MonthlyUsedUSD: 5, MonthlyLimitUSD: 100, ExtraCostUSD: 9,
+		Models: []api.OllamaModelUsage{{Name: "old-model", RequestCount: 1}},
+		Quotas: []api.OllamaQuota{{Name: "monthly", Used: 5, Limit: 100, Utilization: 5, Format: api.OllamaQuotaFormatCurrency}},
+	}
+	if _, err := s.InsertOllamaSnapshot(old); err != nil {
+		t.Fatalf("insert old snapshot: %v", err)
+	}
+	previous, err := s.QueryLatestOllama()
+	if err != nil || previous == nil || previous.Balance != nil || previous.Usage != nil || previous.PurchasedBalanceUSD != nil || len(previous.Models) != 1 {
+		t.Fatalf("old raw snapshot changed: %+v, %v", previous, err)
+	}
+
+	const balanceJSON = `{"included":{"session":{"remaining_percent":75,"resets_at":"2026-12-04T05:00:00Z"},"weekly":{"remaining_percent":40,"resets_at":"2026-12-08T00:00:00Z"}},"purchased":{"balance_usd":0}}`
+	balance, err := api.ParseOllamaBalance([]byte(balanceJSON))
+	if err != nil {
+		t.Fatalf("parse legacy balance: %v", err)
+	}
+	legacy := api.BuildOllamaSnapshot(balance, nil, nil, `{"balance":`+balanceJSON+`,"usage":null}`, now)
+	if _, err := s.InsertOllamaSnapshot(legacy); err != nil {
+		t.Fatalf("insert legacy snapshot: %v", err)
+	}
+	// A backfilled older row must not become the current one just because it
+	// was inserted later than the latest capture.
+	if _, err := s.InsertOllamaSnapshot(&api.OllamaSnapshot{
+		CapturedAt: now.Add(-30 * time.Minute), Quotas: []api.OllamaQuota{{Name: "monthly", Used: 8, Limit: 100}},
+	}); err != nil {
+		t.Fatalf("insert backfill: %v", err)
+	}
+
+	latest, err := s.QueryLatestOllama()
+	if err != nil || latest == nil || latest.PurchasedBalanceUSD == nil || *latest.PurchasedBalanceUSD != 0 || latest.Usage != nil || latest.ActivityStart != nil || latest.ActivityEnd != nil {
+		t.Fatalf("legacy current = %+v, %v", latest, err)
+	}
+	if len(latest.Quotas) != 2 || latest.Quotas[0].Name != "session" || latest.Quotas[0].Used != 25 || latest.Quotas[1].Name != "weekly" || latest.Quotas[1].Used != 60 {
+		t.Fatalf("legacy quotas = %+v", latest.Quotas)
+	}
+	perQuota, err := s.QueryOllamaLatestPerQuota()
+	if err != nil || len(perQuota) != 2 || perQuota[0].Name != "session" || perQuota[1].Name != "weekly" {
+		t.Fatalf("latest per quota = %+v, %v", perQuota, err)
+	}
+	history, err := s.QueryOllamaRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	if err != nil || len(history) != 3 || history[0].Quotas[0].Name != "monthly" || len(history[2].Quotas) != 2 {
+		t.Fatalf("history after switch = %+v, %v", history, err)
+	}
+}
+
+func TestOllamaStore_CycleOriginAndReset(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.Close()
+
+	base := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	old := &api.OllamaSnapshot{CapturedAt: base, RawJSON: `{"limits":{"monthly":{"usage":5}}}`, Quotas: []api.OllamaQuota{{Name: "monthly"}}}
+	if _, err := s.InsertOllamaSnapshot(old); err != nil {
+		t.Fatalf("insert old: %v", err)
+	}
+	if _, err := s.CreateOllamaCycle("monthly", base, nil); err != nil {
+		t.Fatalf("create old cycle: %v", err)
+	}
+	cycle, err := s.QueryActiveOllamaCycle("monthly")
+	if err != nil || cycle == nil {
+		t.Fatalf("active old cycle: %+v, %v", cycle, err)
+	}
+	if modern, found, err := s.QueryOllamaCycleOrigin(cycle); err != nil || !found || modern {
+		t.Fatalf("old origin = %v, %v, %v", modern, found, err)
+	}
+	reset := base.Add(2 * time.Hour)
+	if err := s.UpdateOllamaCycleReset("monthly", &reset); err != nil {
+		t.Fatalf("set reset: %v", err)
+	}
+	cycle, err = s.QueryActiveOllamaCycle("monthly")
+	if err != nil || cycle == nil || cycle.ResetsAt == nil || !cycle.ResetsAt.Equal(reset) {
+		t.Fatalf("reset not stored: %+v, %v", cycle, err)
+	}
+	if err := s.CloseOllamaCycle("monthly", base.Add(time.Hour), 5, 0); err != nil {
+		t.Fatalf("close old cycle: %v", err)
+	}
+
+	const raw = `{"balance":{"included":{"balance_usd":75,"allowance_usd":100,"period":{"from":"2026-11-15T09:30:00Z","until":"2026-12-15T09:30:00Z"}},"purchased":{"balance_usd":0}},"usage":null}`
+	if _, err := s.InsertOllamaSnapshot(&api.OllamaSnapshot{
+		CapturedAt: base.Add(2 * time.Hour), RawJSON: raw, Quotas: []api.OllamaQuota{{Name: "monthly"}},
+	}); err != nil {
+		t.Fatalf("insert new: %v", err)
+	}
+	if _, err := s.CreateOllamaCycle("monthly", base.Add(2*time.Hour), &reset); err != nil {
+		t.Fatalf("create new cycle: %v", err)
+	}
+	cycle, err = s.QueryActiveOllamaCycle("monthly")
+	if err != nil || cycle == nil {
+		t.Fatalf("active new cycle: %+v, %v", cycle, err)
+	}
+	if modern, found, err := s.QueryOllamaCycleOrigin(cycle); err != nil || !found || !modern {
+		t.Fatalf("new origin = %v, %v, %v", modern, found, err)
+	}
+	if modern, found, err := s.QueryOllamaCycleOrigin(&OllamaResetCycle{QuotaName: "weekly", CycleStart: base}); err != nil || found || modern {
+		t.Fatalf("missing origin = %v, %v, %v", modern, found, err)
+	}
+	if err := s.UpdateOllamaCycleReset("monthly", nil); err != nil {
+		t.Fatalf("clear reset: %v", err)
+	}
+	cycle, err = s.QueryActiveOllamaCycle("monthly")
+	if err != nil || cycle == nil || cycle.ResetsAt != nil {
+		t.Fatalf("reset not cleared: %+v, %v", cycle, err)
+	}
+	oldCycles, err := s.QueryOllamaCycleHistory("monthly")
+	if err != nil || len(oldCycles) != 1 || oldCycles[0].ResetsAt == nil || !oldCycles[0].ResetsAt.Equal(reset) {
+		t.Fatalf("closed cycle was changed: %+v, %v", oldCycles, err)
+	}
+}

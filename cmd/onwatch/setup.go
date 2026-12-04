@@ -399,7 +399,7 @@ func collectSyntheticKey(reader *bufio.Reader) string {
 
 // collectOllamaKey prompts for an Ollama Cloud API key. The key comes from
 // ollama.com/settings/keys and is stored as OLLAMA_API_KEY in .env. onWatch uses
-// it to read included monthly usage and plan details from the ollama.com API.
+// it to read balances and, when available, usage history and plan details from the ollama.com API.
 // verifyOllamaKey checks a key against ollama.com and returns the plan tier.
 // A package variable so tests can stub it and never touch the network.
 var verifyOllamaKey = func(key string) (string, error) {
@@ -431,10 +431,10 @@ func collectOllamaKey(reader *bufio.Reader) string {
 			fmt.Printf("  %s ok %s  Key verified with ollama.com (plan: %s)  %s%s%s\n", colorGreen, colorReset, plan, colorDim, maskValue(key), colorReset)
 			return key
 		case api.IsOllamaAuthError(err):
-			fmt.Printf("  %sollama.com rejected this key (401). Check it at https://ollama.com/settings/keys and try again.%s\n", colorRed, colorReset)
+			fmt.Printf("  %sollama.com rejected this key (401/403). Check it at https://ollama.com/settings/keys and try again.%s\n", colorRed, colorReset)
 			continue
 		default:
-			fmt.Printf("  %s!%s Could not reach ollama.com to verify the key (%v) - saving it anyway\n", colorYellow, colorReset, err)
+			fmt.Printf("  %s!%s Could not verify the key with ollama.com (%v) - saving it anyway\n", colorYellow, colorReset, err)
 			fmt.Printf("  %s ok %s  %s%s%s\n", colorGreen, colorReset, colorDim, maskValue(key), colorReset)
 			return key
 		}
@@ -981,9 +981,9 @@ func writeEnvFile(path string, cfg *setupConfig) error {
 	if cfg.ollamaKey != "" {
 		b.WriteString("# Ollama Cloud API key (https://ollama.com/settings/keys)\n")
 		b.WriteString(fmt.Sprintf("OLLAMA_API_KEY=%s\n", cfg.ollamaKey))
-		b.WriteString("# Optional: included usage cap in USD (0 = derive from plan)\n")
+		b.WriteString("# Optional: monthly included-credit limit in USD (0 = API; legacy windows unaffected)\n")
 		b.WriteString("# OLLAMA_MONTHLY_LIMIT=\n")
-		b.WriteString("# Optional: reset day of month 1-31 (0 = account anniversary)\n")
+		b.WriteString("# Optional: monthly reset day 1-31 at 00:00 UTC (0 = API; legacy windows unaffected)\n")
 		b.WriteString("# OLLAMA_RESET_DAY=\n\n")
 	}
 

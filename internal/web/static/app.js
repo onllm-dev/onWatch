@@ -1217,6 +1217,8 @@
       { label: "Monthly", groupBy: "monthly" }
     ],
     ollama: [
+      { label: "Session", groupBy: "session" },
+      { label: "Weekly", groupBy: "weekly" },
       { label: "Monthly", groupBy: "monthly" }
     ],
     muse: [
@@ -1274,6 +1276,8 @@
       "flash_lite": "Gemini Flash Lite"
     },
     ollama: {
+      session: "Session Usage",
+      weekly: "Weekly Usage",
       monthly: "Monthly Included Usage"
     },
     muse: {
@@ -3834,28 +3838,40 @@
       }
     }
   }
-  var ollamaQuotaOrder = ["monthly"];
+  var ollamaQuotaOrder = ["session", "weekly", "monthly"];
   var ollamaDisplayNames = {
+    session: "Session Usage",
+    weekly: "Weekly Usage",
     monthly: "Monthly Included Usage"
   };
   var ollamaChartColorMap = {
+    session: { border: "#2563eb", bg: "rgba(37, 99, 235, 0.08)" },
+    weekly: { border: "#9333ea", bg: "rgba(147, 51, 234, 0.08)" },
     monthly: { border: "#0D9488", bg: "rgba(13, 148, 136, 0.08)" }
   };
   var ollamaChartColorFallback = [
     { border: "#2563eb", bg: "rgba(37, 99, 235, 0.08)" },
     { border: "#9333ea", bg: "rgba(147, 51, 234, 0.08)" }
   ];
+  var ollamaUnknownStatus = { label: "Unknown", icon: "M12 8h.01M12 12v4" };
   function ollamaFormatUsd(value) {
     const v = Number(value) || 0;
     if (v > 0 && v < 0.01) return "$" + v.toFixed(3);
     return "$" + v.toFixed(2);
   }
+  function ollamaLimitUnknown(quota) {
+    return quota.format !== "percent" && (quota.limitUnknown === true || quota.limitUnknown == null && !quota.limit);
+  }
+  function ollamaUtilizationUnknown(quota) {
+    return quota.utilizationUnknown === true || ollamaLimitUnknown(quota);
+  }
   function ollamaCardLabel(quota) {
+    if (quota.format === "percent") return quota.cardLabel || "Utilization";
     const used = quota.used || 0;
-    if (quota.limitUnknown || !quota.limit) {
+    if (ollamaLimitUnknown(quota)) {
       return ollamaFormatUsd(used) + " used";
     }
-    return ollamaFormatUsd(used) + " / " + ollamaFormatUsd(quota.limit || 0);
+    return ollamaFormatUsd(used) + " / " + ollamaFormatUsd(quota.limit);
   }
   function renderOllamaQuotaCards(quotas, containerId) {
     const container = document.getElementById(containerId);
@@ -3867,12 +3883,12 @@
     container.innerHTML = quotas.map((q, i) => {
       const icon = '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>';
       const displayName = q.displayName || ollamaDisplayNames[q.name] || q.name;
-      const limitUnknown = q.limitUnknown || !q.limit;
-      const displayPct = limitUnknown ? 0 : q.cardPercent != null ? q.cardPercent : q.utilization || 0;
+      const utilizationUnknown = ollamaUtilizationUnknown(q);
+      const displayPct = utilizationUnknown ? 0 : q.cardPercent != null ? q.cardPercent : q.utilization || 0;
       const usagePct = displayPct.toFixed(1);
-      const status = limitUnknown ? "healthy" : q.status || "healthy";
-      const statusCfg = statusConfig[status] || statusConfig.healthy;
-      const percentText = limitUnknown ? "--" : `${usagePct}%`;
+      const status = utilizationUnknown ? "unknown" : q.status || "healthy";
+      const statusCfg = utilizationUnknown ? ollamaUnknownStatus : statusConfig[status] || statusConfig.healthy;
+      const percentText = utilizationUnknown ? "--" : `${usagePct}%`;
       const progressId = `progress-ollama-${q.name}`;
       const percentId = `percent-ollama-${q.name}`;
       const fractionId = `fraction-ollama-${q.name}`;
@@ -3890,10 +3906,10 @@
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${percentText}</span>
-        <span class="usage-fraction" id="${fractionId}">${cardLabel}</span>
+        <span class="usage-fraction" id="${fractionId}">${escapeHTML(cardLabel)}</span>
       </div>
       <div class="progress-wrapper">
-        <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(displayPct)}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-bar" role="progressbar"${utilizationUnknown ? "" : ` aria-valuenow="${Math.round(displayPct)}"`} aria-valuemin="0" aria-valuemax="100">
           <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${status}"></div>
         </div>
       </div>
@@ -3920,20 +3936,21 @@
   function updateOllamaCard(quota) {
     const key = `ollama-${quota.name}`;
     const prev = State.currentQuotas[key];
-    const limitUnknown = quota.limitUnknown || !quota.limit;
+    const utilizationUnknown = ollamaUtilizationUnknown(quota);
+    const displayPct = utilizationUnknown ? 0 : quota.cardPercent != null ? quota.cardPercent : quota.utilization || 0;
     State.currentQuotas[key] = {
-      percent: limitUnknown ? 0 : quota.utilization || 0,
+      percent: utilizationUnknown ? 0 : quota.utilization || 0,
+      displayPercent: displayPct,
       used: quota.used || 0,
       limit: quota.limit || 0,
-      status: limitUnknown ? "healthy" : quota.status || "healthy",
+      status: utilizationUnknown ? "unknown" : quota.status || "healthy",
       renewsAt: quota.resetsAt,
       timeUntilResetSeconds: quota.timeUntilResetSeconds || 0,
       name: quota.name,
       displayName: quota.displayName
     };
-    const displayPct = limitUnknown ? 0 : quota.cardPercent != null ? quota.cardPercent : quota.utilization || 0;
     const usagePct = displayPct.toFixed(1);
-    const status = limitUnknown ? "healthy" : quota.status || "healthy";
+    const status = utilizationUnknown ? "unknown" : quota.status || "healthy";
     const progressEl = document.getElementById(`progress-ollama-${quota.name}`);
     const percentEl = document.getElementById(`percent-ollama-${quota.name}`);
     const fractionEl = document.getElementById(`fraction-ollama-${quota.name}`);
@@ -3944,13 +3961,16 @@
       progressEl.style.width = `${usagePct}%`;
       progressEl.setAttribute("data-status", status);
       const bar = progressEl.parentElement;
-      if (bar) bar.setAttribute("aria-valuenow", Math.round(displayPct));
+      if (bar) {
+        if (utilizationUnknown) bar.removeAttribute("aria-valuenow");
+        else bar.setAttribute("aria-valuenow", Math.round(displayPct));
+      }
     }
     if (percentEl) {
-      if (limitUnknown) {
+      if (utilizationUnknown) {
         percentEl.textContent = "--";
       } else {
-        const oldVal = prev ? prev.percent : 0;
+        const oldVal = prev ? prev.displayPercent ?? prev.percent : 0;
         if (Math.abs(oldVal - displayPct) > 0.2) {
           animateValue(percentEl, oldVal, displayPct, 400, (v) => `${v.toFixed(1)}%`);
         } else {
@@ -3962,7 +3982,7 @@
       fractionEl.textContent = ollamaCardLabel(quota);
     }
     if (statusEl) {
-      const config = statusConfig[status] || statusConfig.healthy;
+      const config = utilizationUnknown ? ollamaUnknownStatus : statusConfig[status] || statusConfig.healthy;
       statusEl.setAttribute("data-status", status);
       statusEl.innerHTML = `<svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${config.icon}"/></svg>${config.label}`;
     }
@@ -3985,7 +4005,7 @@
       }
     }
   }
-  function renderOllamaModelBreakdown(models, containerId) {
+  function renderOllamaModelBreakdown(models, containerId, modelsRange) {
     const container = document.getElementById(containerId);
     if (!container) return;
     if (!Array.isArray(models) || models.length === 0) {
@@ -3996,14 +4016,15 @@
     const rows = sorted.map((m) => {
       const name = escapeHTML(m.name || "Unknown");
       const reqs = (m.requestCount || 0).toLocaleString();
-      const cost = (m.cost || 0) > 0 ? `<span class="ollama-model-cost">$${m.cost.toFixed(2)}</span>` : "";
+      const cost = (m.cost || 0) > 0 ? `<span class="ollama-model-cost">${ollamaFormatUsd(m.cost)}</span>` : "";
       return `<li class="ollama-model-row">
       <span class="ollama-model-name">${name}</span>
       <span class="ollama-model-reqs">${reqs} req</span>
       ${cost}
     </li>`;
     }).join("");
-    container.innerHTML = `<h3 class="ollama-model-title">Model Usage This Month</h3><ul class="ollama-model-list">${rows}</ul>`;
+    const title = modelsRange === "7d" ? "Model Usage - Last 7 Days" : "Model Usage";
+    container.innerHTML = `<h3 class="ollama-model-title">${title}</h3><ul class="ollama-model-list">${rows}</ul>`;
   }
   var museQuotaOrder = ["window_5h", "weekly"];
   var museDisplayNames = {
@@ -4850,7 +4871,7 @@
               data.quotas.forEach((q) => updateOllamaCard(q));
             }
           }
-          renderOllamaModelBreakdown(data.models || [], "ollama-model-breakdown");
+          renderOllamaModelBreakdown(data.models || [], "ollama-model-breakdown", data.modelsRange);
         } else if (provider === "muse") {
           if (data.quotas) {
             const container = document.getElementById("quota-grid-muse");
@@ -6569,26 +6590,7 @@
         return;
       }
       if (provider === "ollama") {
-        const flattenedRows = historyRows.map((row) => {
-          const flat = { capturedAt: row.capturedAt };
-          if (Array.isArray(row.quotas)) {
-            row.quotas.forEach((q) => {
-              flat[q.name] = q.utilization;
-            });
-          }
-          return flat;
-        });
-        const style = getComputedStyle(document.documentElement);
-        const datasets = [];
-        const configs = [
-          { label: "Monthly Included Usage", key: "monthly", hiddenKey: "monthly", color: style.getPropertyValue("--chart-subscription").trim() || "#0D9488", bg: "rgba(13, 148, 136, 0.06)" }
-        ];
-        configs.forEach((cfg) => {
-          const rawData = flattenedRows.map((d) => ({ x: new Date(d.capturedAt), y: d[cfg.key] || 0 }));
-          const { data: data2, gapSegments, pointRadii } = processDataWithGaps(rawData, range);
-          datasets.push({ label: cfg.label, data: data2, borderColor: cfg.color, backgroundColor: cfg.bg, fill: true, tension: 0.4, borderWidth: 2, pointRadius: pointRadii, pointHoverRadius: 4, hidden: State.hiddenQuotas.has(cfg.hiddenKey), spanGaps: true, segment: getSegmentStyle(gapSegments, cfg.color) });
-        });
-        State.chart.data.datasets = datasets;
+        State.chart.data.datasets = buildProviderCardDatasets(provider, historyRows, range);
         updateTimeScale(State.chart, range);
         State.chartYMax = computeYMax(State.chart.data.datasets, State.chart);
         State.chart.options.scales.y.max = State.chartYMax;
@@ -7035,13 +7037,14 @@
       return '<p class="insight-text">No KPI data available yet.</p>';
     }
     return quotas.map((quota, index) => {
-      const percent = Number(quota.cardPercent ?? 0);
-      const status = quota.status || "healthy";
-      const statusCfg = statusConfig[status] || statusConfig.healthy;
+      const utilizationUnknown = provider === "ollama" && ollamaUtilizationUnknown(quota);
+      const percent = utilizationUnknown ? 0 : Number(quota.cardPercent ?? 0);
+      const status = utilizationUnknown ? "unknown" : quota.status || "healthy";
+      const statusCfg = utilizationUnknown ? ollamaUnknownStatus : statusConfig[status] || statusConfig.healthy;
       const displayName = quota.displayName || quota.name || "Quota";
       const label = quota.cardLabel || "Utilization";
       const subtitle = quota.subtitle || minimaxSharedSubtitle(quota.sharedModels);
-      const usageFraction = provider === "mistral" ? quota.percentOnly ? "Allowance amount unavailable" : mistralMoney(quota.used, quota.currency) + " / " + mistralMoney(quota.limit, quota.currency) : Number.isFinite(Number(quota.used)) && Number.isFinite(Number(quota.total)) && Number(quota.total) > 0 ? `${formatNumber(quota.used)} / ${formatNumber(quota.total)}` : label;
+      const usageFraction = provider === "ollama" ? ollamaCardLabel(quota) : provider === "mistral" ? quota.percentOnly ? "Allowance amount unavailable" : mistralMoney(quota.used, quota.currency) + " / " + mistralMoney(quota.limit, quota.currency) : Number.isFinite(Number(quota.used)) && Number.isFinite(Number(quota.total)) && Number(quota.total) > 0 ? `${formatNumber(quota.used)} / ${formatNumber(quota.total)}` : label;
       const icon = anthropicQuotaIcons[quota.name] || quotaIcons[quota.name] || '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>';
       const resetText = quota.resetsAt ? formatResetTime(quota.resetsAt) : "";
       const resetAttr = quota.resetsAt ? ` data-reset-at="${escapeHTML(quota.resetsAt)}"` : "";
@@ -7061,11 +7064,11 @@
         <span class="countdown">${escapeHTML(countdown)}</span>
       </header>
       <div class="progress-stats">
-        <span class="usage-percent">${percent.toFixed(1)}%</span>
+        <span class="usage-percent">${utilizationUnknown ? "--" : `${percent.toFixed(1)}%`}</span>
         <span class="usage-fraction">${escapeHTML(usageFraction)}</span>
       </div>
       <div class="progress-wrapper">
-        <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(percent)}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-bar" role="progressbar"${utilizationUnknown ? "" : ` aria-valuenow="${Math.round(percent)}"`} aria-valuemin="0" aria-valuemax="100">
           <div class="progress-fill" style="width: ${Math.max(0, Math.min(percent, 100)).toFixed(1)}%" data-status="${status}"></div>
         </div>
       </div>
@@ -7448,7 +7451,7 @@
     let idx = 0;
     sortQuotaKeysForProvider(keys, providerKey).forEach((key) => {
       const color = colorMap[key] || colorFallback[idx++ % colorFallback.length];
-      const rawData = rows.map((d) => ({ x: new Date(d.capturedAt), y: d[key] || 0 }));
+      const rawData = rows.map((d) => ({ x: new Date(d.capturedAt), y: providerKey === "ollama" ? d[key] ?? null : d[key] || 0 }));
       const processed = processDataWithGaps(rawData, range);
       datasets.push({
         label: labelMap[key] || (providerKey === "anthropic" ? anthropicQuotaLabel(key) : getQuotaDisplayName(key, providerKey)) || key,
@@ -7460,7 +7463,8 @@
         borderWidth: 2,
         pointRadius: processed.pointRadii,
         pointHoverRadius: 4,
-        spanGaps: true,
+        hidden: providerKey === "ollama" ? State.hiddenQuotas.has(key) : void 0,
+        spanGaps: providerKey !== "ollama",
         segment: getSegmentStyle(processed.gapSegments, color.border)
       });
     });
@@ -7506,7 +7510,7 @@
         if (!Array.isArray(row.quotas)) return row;
         const entry = { capturedAt: row.capturedAt };
         row.quotas.forEach((quota) => {
-          entry[quota.name] = quota.utilization || 0;
+          entry[quota.name] = provider === "ollama" && ollamaUtilizationUnknown(quota) ? null : quota.utilization || 0;
         });
         return entry;
       });
@@ -11015,8 +11019,8 @@
       desc: "Configure Ollama Cloud included usage tracking. Changes take effect after daemon restart.",
       fields: [
         { id: "api_key", label: "API Key", type: "password", placeholder: "Not configured", hint: "Ollama API key from https://ollama.com/settings/keys. Overrides OLLAMA_API_KEY from .env.", sensitive: true },
-        { id: "monthly_limit", label: "Monthly Limit", type: "text", placeholder: "Derived from plan", hint: "Included monthly usage cap in USD. Leave empty to derive from your plan (Pro $60, Max $300, Team $1,000). Overrides OLLAMA_MONTHLY_LIMIT." },
-        { id: "reset_day", label: "Reset Day", type: "text", placeholder: "Account anniversary", hint: "Day of month your included usage resets (1-31). Leave empty to use your account anniversary. Overrides OLLAMA_RESET_DAY." }
+        { id: "monthly_limit", label: "Monthly Limit", type: "text", placeholder: "API or environment", hint: "Optional monthly included-usage limit in USD. Leave empty to use OLLAMA_MONTHLY_LIMIT, or the limit reported by Ollama if unset. Does not apply to session/weekly plans." },
+        { id: "reset_day", label: "Reset Day", type: "text", placeholder: "API or environment", hint: "Optional monthly reset day (1-31) at 00:00 UTC. Days beyond the end of a month use its last day. Leave empty to use OLLAMA_RESET_DAY, or the reset reported by Ollama if unset. Does not apply to session/weekly plans." }
       ]
     },
     muse: {
@@ -12370,6 +12374,8 @@
       { key: "monthly", label: "Monthly Limit" }
     ],
     ollama: [
+      { key: "session", label: "Session Usage" },
+      { key: "weekly", label: "Weekly Usage" },
       { key: "monthly", label: "Monthly Included Usage" }
     ],
     muse: [

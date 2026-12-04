@@ -2,14 +2,19 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
 	"github.com/onllm-dev/onwatch/v2/internal/config"
+	"github.com/onllm-dev/onwatch/v2/internal/notify"
 	"github.com/onllm-dev/onwatch/v2/internal/store"
 	"github.com/onllm-dev/onwatch/v2/internal/tracker"
 )
@@ -194,9 +199,8 @@ func ollamaSnapAt(captured time.Time, used float64, resetsAt time.Time) *api.Oll
 	}
 }
 
-// A settings save mutates the shared config while Ollama polls. The agent must
-// snapshot reset_day at build time so a poll never reads the live pointer. Run
-// under -race; a regression would be a data race on OllamaResetDay.
+// A settings save mutates the shared config while Ollama polls. Polling must
+// not read that shared config; run under -race to check for a regression.
 func TestOllamaAgent_DoesNotReadLiveConfigDuringPoll(t *testing.T) {
 	st, err := store.New(":memory:")
 	if err != nil {
@@ -230,80 +234,282 @@ func TestOllamaAgent_DoesNotReadLiveConfigDuringPoll(t *testing.T) {
 	wg.Wait()
 }
 
-func TestOllamaAgent_LearnsResetDayFromUsageDrop(t *testing.T) {
-	st, err := store.New(":memory:")
-	if err != nil {
-		t.Fatalf("store.New: %v", err)
-	}
-	defer st.Close()
-
-	guess := time.Date(2026, 10, 6, 20, 0, 0, 0, time.UTC) // account-anniversary guess
-	stub := &stubOllamaClient{}
-	cfg := &config.Config{OllamaAPIKey: "k"}
-	ag := NewOllamaAgent(stub, st, tracker.NewOllamaTracker(st, nil), cfg, time.Second, slog.Default(), nil)
-
-	// Poll 1: usage growing, no anchor learned, guess kept.
-	stub.snapshot = ollamaSnapAt(time.Date(2026, 9, 18, 10, 0, 0, 0, time.UTC), 5.0, guess)
-	ag.poll(context.Background())
-	latest, _ := st.QueryLatestOllama()
-	if latest == nil || !latest.Quotas[0].ResetsAt.Equal(guess) {
-		t.Fatalf("poll 1 resetsAt = %v, want guess %v", latest.Quotas[0].ResetsAt, guess)
-	}
-	if v, _ := st.GetSetting("ollama_reset_anchor"); v != "" {
-		t.Fatalf("anchor should not be learned yet, got %q", v)
-	}
-
-	// Poll 2: usage fell from 5.00 to 0.20 on the 20th -> real reset observed.
-	observed := time.Date(2026, 9, 20, 0, 4, 0, 0, time.UTC)
-	stub.snapshot = ollamaSnapAt(observed, 0.2, guess)
-	ag.poll(context.Background())
-	latest, _ = st.QueryLatestOllama()
-	want := time.Date(2026, 10, 20, 0, 4, 0, 0, time.UTC)
-	if latest == nil || !latest.Quotas[0].ResetsAt.Equal(want) {
-		t.Fatalf("poll 2 resetsAt = %v, want learned %v", latest.Quotas[0].ResetsAt, want)
-	}
-	if v, _ := st.GetSetting("ollama_reset_anchor"); v != observed.Format(time.RFC3339) {
-		t.Fatalf("anchor = %q, want %q", v, observed.Format(time.RFC3339))
-	}
-
-	// Poll 3: growing again, still anchored on the learned day.
-	stub.snapshot = ollamaSnapAt(time.Date(2026, 9, 21, 9, 0, 0, 0, time.UTC), 0.9, guess)
-	ag.poll(context.Background())
-	latest, _ = st.QueryLatestOllama()
-	if !latest.Quotas[0].ResetsAt.Equal(want) {
-		t.Fatalf("poll 3 resetsAt = %v, want %v", latest.Quotas[0].ResetsAt, want)
-	}
-
-	// Tiny rounding dip (below half a cent) must not count as a reset.
-	stub.snapshot = ollamaSnapAt(time.Date(2026, 9, 22, 9, 0, 0, 0, time.UTC), 0.897, guess)
-	ag.poll(context.Background())
-	if v, _ := st.GetSetting("ollama_reset_anchor"); v != observed.Format(time.RFC3339) {
-		t.Fatalf("rounding dip changed anchor to %q", v)
+func assertOllamaReset(t *testing.T, name string, got, want *time.Time) {
+	t.Helper()
+	if (got == nil) != (want == nil) || (got != nil && !got.Equal(*want)) {
+		t.Errorf("%s reset = %v, want %v", name, got, want)
 	}
 }
 
-func TestOllamaAgent_ExplicitResetDayDisablesLearning(t *testing.T) {
+func TestOllamaAgent_Poll_PreservesSnapshotResets(t *testing.T) {
+	monthlyReset := time.Date(2026, 10, 6, 20, 0, 0, 0, time.UTC)
+	sessionReset := time.Date(2026, 9, 20, 6, 0, 0, 0, time.UTC)
+	weeklyReset := time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		plan   string
+		config *config.Config
+		quotas []api.OllamaQuota
+		want   map[string]*time.Time
+	}{
+		{
+			name: "monthly credits",
+			plan: "pro",
+			quotas: []api.OllamaQuota{{
+				Name: "monthly", Format: api.OllamaQuotaFormatCurrency, ResetsAt: &monthlyReset,
+			}},
+			want: map[string]*time.Time{"monthly": &monthlyReset},
+		},
+		{
+			name: "monthly reset unknown",
+			plan: "pro",
+			quotas: []api.OllamaQuota{{
+				Name: "monthly", Format: api.OllamaQuotaFormatCurrency,
+			}},
+			want: map[string]*time.Time{"monthly": nil},
+		},
+		{
+			name:   "monthly with configured day",
+			plan:   "pro",
+			config: &config.Config{OllamaResetDay: 1},
+			quotas: []api.OllamaQuota{{
+				Name: "monthly", Format: api.OllamaQuotaFormatCurrency, ResetsAt: &monthlyReset,
+			}},
+			want: map[string]*time.Time{"monthly": &monthlyReset},
+		},
+		{
+			name: "percentage quotas",
+			plan: "free",
+			quotas: []api.OllamaQuota{
+				{Name: "session", Format: api.OllamaQuotaFormatPercent, ResetsAt: &sessionReset},
+				{Name: "weekly", Format: api.OllamaQuotaFormatPercent, ResetsAt: &weeklyReset},
+			},
+			want: map[string]*time.Time{"session": &sessionReset, "weekly": &weeklyReset},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.New(":memory:")
+			if err != nil {
+				t.Fatalf("store.New: %v", err)
+			}
+			defer st.Close()
+
+			// A stale anchor from an older version must not override the API.
+			const oldAnchor = "2026-09-20T00:04:00Z"
+			if err := st.SetSetting("ollama_reset_anchor", oldAnchor); err != nil {
+				t.Fatalf("SetSetting: %v", err)
+			}
+			snapshot := &api.OllamaSnapshot{
+				CapturedAt: time.Date(2026, 9, 20, 0, 5, 0, 0, time.UTC),
+				Plan:       tc.plan,
+				Quotas:     tc.quotas,
+			}
+			ag := NewOllamaAgent(&stubOllamaClient{snapshot: snapshot}, st, tracker.NewOllamaTracker(st, nil), tc.config, time.Second, nil, nil)
+			ag.poll(context.Background())
+
+			latest, err := st.QueryLatestOllama()
+			if err != nil {
+				t.Fatalf("QueryLatestOllama: %v", err)
+			}
+			if latest == nil || len(latest.Quotas) != len(tc.want) {
+				t.Fatalf("stored snapshot = %+v, want %d quotas", latest, len(tc.want))
+			}
+			for _, q := range snapshot.Quotas {
+				assertOllamaReset(t, "input "+q.Name, q.ResetsAt, tc.want[q.Name])
+			}
+			for _, q := range latest.Quotas {
+				want, ok := tc.want[q.Name]
+				if !ok {
+					t.Errorf("unexpected quota %q", q.Name)
+					continue
+				}
+				assertOllamaReset(t, "stored "+q.Name, q.ResetsAt, want)
+				cycle, err := st.QueryActiveOllamaCycle(q.Name)
+				if err != nil || cycle == nil {
+					t.Fatalf("QueryActiveOllamaCycle(%q) = %v, %v", q.Name, cycle, err)
+				}
+				assertOllamaReset(t, "cycle "+q.Name, cycle.ResetsAt, want)
+			}
+			anchor, err := st.GetSetting("ollama_reset_anchor")
+			if err != nil || anchor != oldAnchor {
+				t.Errorf("old anchor = %q, %v; want unchanged %q", anchor, err, oldAnchor)
+			}
+		})
+	}
+}
+
+func TestOllamaAgent_Poll_UsageDropDoesNotInferReset(t *testing.T) {
+	originalReset := time.Date(2026, 10, 6, 20, 0, 0, 0, time.UTC)
+	nextReset := time.Date(2026, 11, 6, 20, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		plan   string
+		quota  string
+		format api.OllamaQuotaFormat
+	}{
+		{name: "monthly credits", plan: "pro", quota: "monthly", format: api.OllamaQuotaFormatCurrency},
+		{name: "percentage quota", plan: "free", quota: "session", format: api.OllamaQuotaFormatPercent},
+	}
+	for _, tc := range cases {
+		for _, oldAnchor := range []string{"", "2026-09-02T01:00:00Z"} {
+			name := tc.name + "/without old anchor"
+			if oldAnchor != "" {
+				name = tc.name + "/with old anchor"
+			}
+			t.Run(name, func(t *testing.T) {
+				st, err := store.New(":memory:")
+				if err != nil {
+					t.Fatalf("store.New: %v", err)
+				}
+				defer st.Close()
+				if oldAnchor != "" {
+					if err := st.SetSetting("ollama_reset_anchor", oldAnchor); err != nil {
+						t.Fatalf("SetSetting: %v", err)
+					}
+				}
+
+				makeSnapshot := func(at time.Time, used float64, reset time.Time) *api.OllamaSnapshot {
+					snapshot := &api.OllamaSnapshot{
+						CapturedAt: at, Plan: tc.plan, MonthlyUsedUSD: used,
+						Quotas: []api.OllamaQuota{{
+							Name: tc.quota, Format: tc.format, Used: used,
+							Limit: 60, Utilization: used / 60 * 100, ResetsAt: &reset,
+						}},
+					}
+					if tc.format == api.OllamaQuotaFormatCurrency {
+						allowance, remaining, purchased := 60.0, 60-used, 0.0
+						snapshot.Balance = &api.OllamaBalanceResponse{
+							Included: api.OllamaIncludedBalance{
+								AllowanceUSD: &allowance, BalanceUSD: &remaining,
+								Period: &api.OllamaBalancePeriod{From: reset.AddDate(0, -1, 0), Until: reset},
+							},
+							Purchased: api.OllamaPurchasedBalance{BalanceUSD: &purchased},
+						}
+						raw, err := json.Marshal(struct {
+							Balance *api.OllamaBalanceResponse `json:"balance"`
+						}{Balance: snapshot.Balance})
+						if err != nil {
+							t.Fatalf("marshal balance: %v", err)
+						}
+						snapshot.RawJSON = string(raw)
+					}
+					return snapshot
+				}
+				client := &stubOllamaClient{}
+				tr := tracker.NewOllamaTracker(st, nil)
+				var resets []string
+				tr.SetOnReset(func(quota string) { resets = append(resets, quota) })
+				ag := NewOllamaAgent(client, st, tr, nil, time.Second, nil, nil)
+
+				client.snapshot = makeSnapshot(time.Date(2026, 9, 18, 10, 0, 0, 0, time.UTC), 5, originalReset)
+				ag.poll(context.Background())
+				initialCycle, err := st.QueryActiveOllamaCycle(tc.quota)
+				if err != nil || initialCycle == nil {
+					t.Fatalf("initial cycle = %v, %v", initialCycle, err)
+				}
+
+				client.snapshot = makeSnapshot(time.Date(2026, 9, 20, 0, 4, 0, 0, time.UTC), 0.2, originalReset)
+				ag.poll(context.Background())
+				anchor, err := st.GetSetting("ollama_reset_anchor")
+				if err != nil || anchor != oldAnchor {
+					t.Errorf("anchor after USD drop = %q, %v; want %q", anchor, err, oldAnchor)
+				}
+				latest, err := st.QueryLatestOllama()
+				if err != nil || latest == nil || len(latest.Quotas) != 1 {
+					t.Fatalf("latest snapshot = %v, %v", latest, err)
+				}
+				assertOllamaReset(t, "after USD drop", latest.Quotas[0].ResetsAt, &originalReset)
+				cycle, err := st.QueryActiveOllamaCycle(tc.quota)
+				if err != nil || cycle == nil || cycle.ID != initialCycle.ID {
+					t.Fatalf("cycle after USD drop = %v, %v; want original cycle %v", cycle, err, initialCycle)
+				}
+				if len(resets) != 0 {
+					t.Errorf("unexpected reset notifications after USD drop: %v", resets)
+				}
+				history, err := st.QueryOllamaCycleHistory(tc.quota)
+				if err != nil || len(history) != 0 {
+					t.Errorf("cycle history after USD drop = %v, %v; want none", history, err)
+				}
+
+				// An actual change to the API reset still advances the tracker.
+				client.snapshot = makeSnapshot(originalReset.Add(time.Minute), 0.4, nextReset)
+				ag.poll(context.Background())
+				cycle, err = st.QueryActiveOllamaCycle(tc.quota)
+				if err != nil || cycle == nil || cycle.ID == initialCycle.ID {
+					t.Fatalf("cycle after API reset = %v, %v", cycle, err)
+				}
+				assertOllamaReset(t, "new cycle", cycle.ResetsAt, &nextReset)
+				history, err = st.QueryOllamaCycleHistory(tc.quota)
+				if err != nil || len(history) != 1 {
+					t.Errorf("cycle history after API reset = %v, %v; want one", history, err)
+				}
+				if len(resets) != 1 || resets[0] != tc.quota {
+					t.Errorf("reset callbacks = %v, want [%s]", resets, tc.quota)
+				}
+			})
+		}
+	}
+}
+
+func TestOllamaAgent_Poll_NotifiesWithSnapshotReset(t *testing.T) {
 	st, err := store.New(":memory:")
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
 	defer st.Close()
 
-	guess := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	stub := &stubOllamaClient{}
-	cfg := &config.Config{OllamaAPIKey: "k", OllamaResetDay: 1}
-	ag := NewOllamaAgent(stub, st, nil, cfg, time.Second, slog.Default(), nil)
-
-	stub.snapshot = ollamaSnapAt(time.Date(2026, 9, 18, 10, 0, 0, 0, time.UTC), 5.0, guess)
-	ag.poll(context.Background())
-	stub.snapshot = ollamaSnapAt(time.Date(2026, 9, 20, 0, 4, 0, 0, time.UTC), 0.2, guess)
-	ag.poll(context.Background())
-
-	if v, _ := st.GetSetting("ollama_reset_anchor"); v != "" {
-		t.Fatalf("explicit reset day should disable learning, got anchor %q", v)
+	delivered := make(chan notify.WebhookPayload, 1)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload notify.WebhookPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
+			delivered <- payload
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hook.Close()
+	if err := st.SetSetting("ollama_reset_anchor", "2026-09-20T00:04:00Z"); err != nil {
+		t.Fatalf("SetSetting anchor: %v", err)
 	}
-	latest, _ := st.QueryLatestOllama()
-	if !latest.Quotas[0].ResetsAt.Equal(guess) {
-		t.Fatalf("resetsAt = %v, want untouched %v", latest.Quotas[0].ResetsAt, guess)
+	if err := st.SetSetting("webhook", fmt.Sprintf(`{"url":%q,"events":{"warning":true}}`, hook.URL)); err != nil {
+		t.Fatalf("SetSetting webhook: %v", err)
+	}
+	if err := st.SetSetting("notifications", `{"notify_warning":true,"channels":{"webhook":true}}`); err != nil {
+		t.Fatalf("SetSetting notifications: %v", err)
+	}
+	engine := notify.New(st, slog.Default())
+	if err := engine.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if err := engine.ConfigureWebhook(); err != nil {
+		t.Fatalf("ConfigureWebhook: %v", err)
+	}
+
+	reset := time.Date(2026, 10, 6, 20, 0, 0, 0, time.UTC)
+	snapshot := ollamaSnapAt(time.Date(2026, 9, 20, 0, 5, 0, 0, time.UTC), 54, reset)
+	ag := NewOllamaAgent(&stubOllamaClient{snapshot: snapshot}, st, tracker.NewOllamaTracker(st, nil), nil, time.Second, nil, nil)
+	ag.SetNotifier(engine)
+	ag.SetPollingCheck(func() bool { return false })
+	ag.poll(context.Background())
+	latest, err := st.QueryLatestOllama()
+	if err != nil || latest != nil {
+		t.Fatalf("polling disabled: snapshot = %v, %v; want none", latest, err)
+	}
+	select {
+	case payload := <-delivered:
+		t.Fatalf("polling disabled: unexpected notification %+v", payload)
+	default:
+	}
+
+	ag.SetPollingCheck(func() bool { return true })
+	ag.poll(context.Background())
+	select {
+	case payload := <-delivered:
+		if payload.Provider != "ollama" || payload.QuotaKey != "monthly" || payload.Event != notify.EventWarning || payload.ResetAt != reset.Format(time.RFC3339) {
+			t.Errorf("notification = %+v, want monthly warning with reset %s", payload, reset.Format(time.RFC3339))
+		}
+	default:
+		t.Fatal("enabled poll did not send notification")
 	}
 }

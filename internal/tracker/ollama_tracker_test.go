@@ -242,3 +242,173 @@ func TestOllamaTracker_UsageSummary(t *testing.T) {
 		t.Errorf("CurrentUtil = %f, want 20", summary.CurrentUtil)
 	}
 }
+
+// The raw envelopes represent snapshots from the old /api/usage client and
+// the new /api/balance client. No account information is needed in fixtures.
+const ollamaOldRaw = `{"limits":{"monthly":{"usage":5}}}`
+const ollamaCreditRaw = `{"balance":{"included":{"balance_usd":40,"allowance_usd":60,"period":{"from":"2026-09-01T00:00:00Z","until":"2026-10-01T00:00:00Z"}},"purchased":{"balance_usd":0}}}`
+const ollamaWindowsRaw = `{"balance":{"included":{"session":{"remaining_percent":80,"resets_at":"2026-09-01T05:00:00Z"},"weekly":{"remaining_percent":70,"resets_at":"2026-09-08T00:00:00Z"}},"purchased":{"balance_usd":0}}}`
+
+func ollamaTrackerSnapshot(at time.Time, raw string, balance bool, quotas ...api.OllamaQuota) *api.OllamaSnapshot {
+	snapshot := &api.OllamaSnapshot{CapturedAt: at, RawJSON: raw, Quotas: quotas}
+	if balance {
+		snapshot.Balance = &api.OllamaBalanceResponse{}
+	}
+	return snapshot
+}
+
+func saveAndTrackOllama(t *testing.T, s *store.Store, tr *OllamaTracker, snap *api.OllamaSnapshot) {
+	t.Helper()
+	if _, err := s.InsertOllamaSnapshot(snap); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if err := tr.Process(snap); err != nil {
+		t.Fatalf("process: %v", err)
+	}
+}
+
+func TestOllamaTracker_MigratesLegacyCycleWithoutResetNotification(t *testing.T) {
+	s := newTestOllamaStore(t)
+	tr := NewOllamaTracker(s, nil)
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	guessedReset := start.Add(15 * 24 * time.Hour)
+	officialReset := start.Add(25 * 24 * time.Hour)
+	legacy := ollamaTrackerSnapshot(start, ollamaOldRaw, false, api.OllamaQuota{
+		Name: "monthly", Utilization: 25, ResetsAt: &guessedReset,
+	})
+	saveAndTrackOllama(t, s, tr, legacy)
+	oldCycle, err := s.QueryActiveOllamaCycle("monthly")
+	if err != nil || oldCycle == nil {
+		t.Fatalf("legacy cycle = %v, %v", oldCycle, err)
+	}
+
+	newSnap := ollamaTrackerSnapshot(start.Add(time.Hour), ollamaCreditRaw, true, api.OllamaQuota{
+		Name: "monthly", Utilization: 7, ResetsAt: &officialReset,
+	})
+	// Simulate a restart after inserting the first new-format snapshot but
+	// before the tracker had a chance to process it.
+	if _, err := s.InsertOllamaSnapshot(newSnap); err != nil {
+		t.Fatal(err)
+	}
+	tr = NewOllamaTracker(s, nil)
+	var notifications []string
+	tr.SetOnReset(func(q string) { notifications = append(notifications, q) })
+	if err := tr.Process(newSnap); err != nil {
+		t.Fatal(err)
+	}
+	cycle, err := s.QueryActiveOllamaCycle("monthly")
+	if err != nil || cycle == nil || cycle.ID == oldCycle.ID || !cycle.ResetsAt.Equal(officialReset) {
+		t.Fatalf("new cycle = %+v, %v", cycle, err)
+	}
+	if cycle.PeakUtilization != 7 || cycle.TotalDelta != 0 {
+		t.Fatalf("new cycle should start from authoritative data, got %+v", cycle)
+	}
+	history, err := s.QueryOllamaCycleHistory("monthly")
+	if err != nil || len(history) != 1 || history[0].ID != oldCycle.ID || history[0].PeakUtilization != 25 {
+		t.Fatalf("legacy history = %+v, %v", history, err)
+	}
+	if len(notifications) != 0 {
+		t.Fatalf("migration reported a reset: %v", notifications)
+	}
+
+	nextReset := officialReset.AddDate(0, 1, 0)
+	next := ollamaTrackerSnapshot(officialReset.Add(time.Minute), ollamaCreditRaw, true, api.OllamaQuota{
+		Name: "monthly", Utilization: 2, ResetsAt: &nextReset,
+	})
+	saveAndTrackOllama(t, s, tr, next)
+	if len(notifications) != 1 || notifications[0] != "monthly" {
+		t.Fatalf("real reset notifications = %v, want [monthly]", notifications)
+	}
+}
+
+func TestOllamaTracker_PlanChangesRetireAbsentQuotas(t *testing.T) {
+	s := newTestOllamaStore(t)
+	tr := NewOllamaTracker(s, nil)
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	monthlyReset := start.Add(30 * 24 * time.Hour)
+	sessionReset := start.Add(5 * time.Hour)
+	weeklyReset := start.Add(7 * 24 * time.Hour)
+	var notifications []string
+	tr.SetOnReset(func(q string) { notifications = append(notifications, q) })
+
+	if _, err := s.CreateAnthropicCycle("monthly", start, &monthlyReset); err != nil {
+		t.Fatal(err)
+	}
+	monthly := ollamaTrackerSnapshot(start, ollamaCreditRaw, true, api.OllamaQuota{Name: "monthly", Utilization: 40, ResetsAt: &monthlyReset})
+	saveAndTrackOllama(t, s, tr, monthly)
+	firstMonthly, _ := s.QueryActiveOllamaCycle("monthly")
+	windows := ollamaTrackerSnapshot(start.Add(time.Hour), ollamaWindowsRaw, true,
+		api.OllamaQuota{Name: "session", Utilization: 20, ResetsAt: &sessionReset},
+		api.OllamaQuota{Name: "weekly", Utilization: 30, ResetsAt: &weeklyReset})
+	saveAndTrackOllama(t, s, tr, windows)
+	oldMonthly, err := s.QueryActiveOllamaCycle("monthly")
+	if err != nil || oldMonthly != nil {
+		t.Fatalf("monthly should be retired: %+v, %v", oldMonthly, err)
+	}
+	// A fresh tracker simulates the application restarting on the new plan.
+	tr = NewOllamaTracker(s, nil)
+	tr.SetOnReset(func(q string) { notifications = append(notifications, q) })
+	restored := ollamaTrackerSnapshot(start.Add(2*time.Hour), ollamaCreditRaw, true,
+		api.OllamaQuota{Name: "monthly", Utilization: 50, ResetsAt: &monthlyReset})
+	saveAndTrackOllama(t, s, tr, restored)
+	newMonthly, err := s.QueryActiveOllamaCycle("monthly")
+	if err != nil || newMonthly == nil || newMonthly.ID == firstMonthly.ID || newMonthly.TotalDelta != 0 {
+		t.Fatalf("monthly resumed stale cycle: %+v, %v", newMonthly, err)
+	}
+	for _, name := range []string{"session", "weekly"} {
+		cycle, err := s.QueryActiveOllamaCycle(name)
+		if err != nil || cycle != nil {
+			t.Errorf("%s should be retired: %+v, %v", name, cycle, err)
+		}
+	}
+	anthropic, err := s.QueryActiveAnthropicCycle("monthly")
+	if err != nil || anthropic == nil {
+		t.Fatalf("other provider cycle was modified: %+v, %v", anthropic, err)
+	}
+	if len(notifications) != 0 {
+		t.Fatalf("plan change reported reset: %v", notifications)
+	}
+}
+
+func TestOllamaTracker_ResetTimeCorrectionAndStaleDeadline(t *testing.T) {
+	s := newTestOllamaStore(t)
+	tr := NewOllamaTracker(s, nil)
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	oldReset := start.Add(24 * time.Hour)
+	correctedReset := start.Add(36 * time.Hour)
+	var notifications []string
+	tr.SetOnReset(func(q string) { notifications = append(notifications, q) })
+	makeSnap := func(at time.Time, reset *time.Time) *api.OllamaSnapshot {
+		return &api.OllamaSnapshot{CapturedAt: at, Quotas: []api.OllamaQuota{{Name: "monthly", Utilization: 12, ResetsAt: reset}}}
+	}
+	if err := tr.Process(makeSnap(start, &oldReset)); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := s.QueryActiveOllamaCycle("monthly")
+	// A correction to a still-future deadline is not a reset.
+	if err := tr.Process(makeSnap(start.Add(time.Hour), &correctedReset)); err != nil {
+		t.Fatal(err)
+	}
+	cycle, err := s.QueryActiveOllamaCycle("monthly")
+	if err != nil || cycle == nil || cycle.ID != old.ID || !cycle.ResetsAt.Equal(correctedReset) {
+		t.Fatalf("corrected cycle = %+v, %v", cycle, err)
+	}
+	// An expired but unchanged deadline must not create repeated resets.
+	if err := tr.Process(makeSnap(correctedReset.Add(time.Hour), &correctedReset)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Process(makeSnap(correctedReset.Add(2*time.Hour), &correctedReset)); err != nil {
+		t.Fatal(err)
+	}
+	cycle, err = s.QueryActiveOllamaCycle("monthly")
+	if err != nil || cycle == nil || cycle.ID != old.ID || len(notifications) != 0 {
+		t.Fatalf("stale reset changed cycle or notified: %+v, %v, %v", cycle, err, notifications)
+	}
+	nextReset := correctedReset.AddDate(0, 1, 0)
+	if err := tr.Process(makeSnap(correctedReset.Add(3*time.Hour), &nextReset)); err != nil {
+		t.Fatal(err)
+	}
+	if len(notifications) != 1 {
+		t.Fatalf("expected one confirmed reset, got %v", notifications)
+	}
+}

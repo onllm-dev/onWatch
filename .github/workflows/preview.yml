@@ -151,7 +151,7 @@ jobs:
           - Native system tray for Linux (StatusNotifierItem) and Windows, pure Go, no extra packages. See docs/TRAY_LINUX_WINDOWS.md.
           - macOS menubar with the same shared controller (provider rows, Open Quick View, Refresh Now).
           - VS Code extension (\`${VSIX}\`): provider mark, limit and percent in the status bar, per-provider tables on hover, and the quick view in an onWatch sidebar view (click the status bar item or the activity bar icon).
-          - Ollama Cloud provider: set \`OLLAMA_API_KEY\` (ollama.com/settings/keys) and optionally \`OLLAMA_MONTHLY_LIMIT\` for a plan whose cap is not published. See docs/OLLAMA_SETUP.md and issue #86.
+          - Ollama Cloud provider: set \`OLLAMA_API_KEY\` (ollama.com/settings/keys) to track included credits or session/weekly limits. See docs/OLLAMA_SETUP.md.
           - Daemon writes its port for client discovery to \`~/.onwatch/port\` (macOS, Linux) or \`%LOCALAPPDATA%\\onwatch\\port\` (Windows); menubar API served to authenticated remote callers.
 
           ## Install

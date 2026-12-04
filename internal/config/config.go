@@ -78,8 +78,8 @@ type Config struct {
 	OpenCodeGoBaseURL     string // OPENCODE_GO_BASE_URL override for proxy setups (default https://opencode.ai)
 	// Ollama Cloud provider configuration
 	OllamaAPIKey       string  // OLLAMA_API_KEY from ollama.com/settings/keys
-	OllamaMonthlyLimit float64 // OLLAMA_MONTHLY_LIMIT: included usage cap in USD (overrides the plan default; 0 = derive from plan)
-	OllamaResetDay     int     // OLLAMA_RESET_DAY: day of month the included usage resets (1-31; 0 = account anniversary)
+	OllamaMonthlyLimit float64 // OLLAMA_MONTHLY_LIMIT: monthly included-credit display limit in USD (0 = API; legacy windows unaffected)
+	OllamaResetDay     int     // OLLAMA_RESET_DAY: monthly reset day override 1-31 at 00:00 UTC (0 = API; legacy windows unaffected)
 	// Muse coding-plan provider configuration (auto-detected from `muse login` or META_API_KEY)
 	MuseAPIKey           string // META_API_KEY or auto-detected Muse login key
 	MuseAutoToken        bool   // true if key was auto-detected from local Muse credentials

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -93,8 +94,8 @@ func (s *Store) QueryLatestOllama() (*api.OllamaSnapshot, error) {
 	var capturedAt string
 
 	err := s.db.QueryRow(
-		`SELECT id, captured_at, plan, account_name, account_email, monthly_used, monthly_limit, extra_cost FROM ollama_snapshots ORDER BY captured_at DESC LIMIT 1`,
-	).Scan(&snapshot.ID, &capturedAt, &snapshot.Plan, &snapshot.AccountName, &snapshot.AccountEmail, &snapshot.MonthlyUsedUSD, &snapshot.MonthlyLimitUSD, &snapshot.ExtraCostUSD)
+		`SELECT id, captured_at, raw_json, plan, account_name, account_email, monthly_used, monthly_limit, extra_cost FROM ollama_snapshots ORDER BY captured_at DESC, id DESC LIMIT 1`,
+	).Scan(&snapshot.ID, &capturedAt, &snapshot.RawJSON, &snapshot.Plan, &snapshot.AccountName, &snapshot.AccountEmail, &snapshot.MonthlyUsedUSD, &snapshot.MonthlyLimitUSD, &snapshot.ExtraCostUSD)
 
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -104,6 +105,7 @@ func (s *Store) QueryLatestOllama() (*api.OllamaSnapshot, error) {
 	}
 
 	snapshot.CapturedAt, _ = time.Parse(time.RFC3339Nano, capturedAt)
+	restoreOllamaRawFields(&snapshot)
 	if snapshot.Models, err = s.queryOllamaModelUsage(snapshot.ID); err != nil {
 		return nil, err
 	}
@@ -133,6 +135,35 @@ func (s *Store) QueryLatestOllama() (*api.OllamaSnapshot, error) {
 	}
 
 	return &snapshot, rows.Err()
+}
+
+// restoreOllamaRawFields reads the optional balance and usage responses stored
+// with new snapshots. Older snapshots contain a different raw JSON shape and
+// remain readable without treating their activity as the new 7-day history.
+func restoreOllamaRawFields(snapshot *api.OllamaSnapshot) {
+	var raw struct {
+		Balance json.RawMessage `json:"balance"`
+		Usage   json.RawMessage `json:"usage"`
+	}
+	if json.Unmarshal([]byte(snapshot.RawJSON), &raw) != nil || len(raw.Balance) == 0 || string(raw.Balance) == "null" {
+		return
+	}
+	if balance, err := api.ParseOllamaBalance(raw.Balance); err == nil {
+		snapshot.Balance = balance
+		snapshot.PurchasedBalanceUSD = balance.Purchased.BalanceUSD
+	}
+	if len(raw.Usage) == 0 || string(raw.Usage) == "null" {
+		return
+	}
+	if usage, err := api.ParseOllamaUsage(raw.Usage); err == nil {
+		snapshot.Usage = usage
+		if !usage.From.IsZero() {
+			snapshot.ActivityStart = &usage.From
+		}
+		if !usage.Until.IsZero() {
+			snapshot.ActivityEnd = &usage.Until
+		}
+	}
 }
 
 // QueryOllamaRangeSampled returns a bounded chart sample across the requested range.
@@ -277,6 +308,46 @@ func (s *Store) UpdateOllamaCycle(quotaName string, peak, delta float64) error {
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update ollama cycle: %w", err)
+	}
+	return nil
+}
+
+// QueryOllamaCycleOrigin reports whether the first snapshot in a cycle has a
+// valid current balance response. found is false if no matching snapshot exists.
+func (s *Store) QueryOllamaCycleOrigin(cycle *OllamaResetCycle) (newFormat, found bool, err error) {
+	query := `SELECT s.raw_json FROM ollama_snapshots s
+		JOIN ollama_quota_values qv ON qv.snapshot_id = s.id
+		WHERE qv.quota_name = ? AND s.captured_at >= ?`
+	args := []interface{}{cycle.QuotaName, cycle.CycleStart.Format(time.RFC3339Nano)}
+	if cycle.CycleEnd != nil {
+		query += ` AND s.captured_at < ?`
+		args = append(args, cycle.CycleEnd.Format(time.RFC3339Nano))
+	}
+	query += ` ORDER BY s.captured_at, s.id LIMIT 1`
+	var raw string
+	if err := s.db.QueryRow(query, args...).Scan(&raw); err == sql.ErrNoRows {
+		return false, false, nil
+	} else if err != nil {
+		return false, false, fmt.Errorf("failed to query ollama cycle origin: %w", err)
+	}
+	var envelope struct {
+		Balance json.RawMessage `json:"balance"`
+	}
+	if json.Unmarshal([]byte(raw), &envelope) != nil || len(envelope.Balance) == 0 {
+		return false, true, nil
+	}
+	balance, err := api.ParseOllamaBalance(envelope.Balance)
+	return err == nil && balance != nil, true, nil
+}
+
+// UpdateOllamaCycleReset updates the reset time without closing the cycle.
+func (s *Store) UpdateOllamaCycleReset(quotaName string, resetsAt *time.Time) error {
+	var value interface{}
+	if resetsAt != nil {
+		value = resetsAt.Format(time.RFC3339Nano)
+	}
+	if _, err := s.db.Exec(`UPDATE ollama_reset_cycles SET resets_at = ? WHERE quota_name = ? AND cycle_end IS NULL`, value, quotaName); err != nil {
+		return fmt.Errorf("failed to update ollama cycle reset: %w", err)
 	}
 	return nil
 }
@@ -426,7 +497,7 @@ func (s *Store) QueryOllamaLatestPerQuota() ([]OllamaLatestQuota, error) {
 		       s.captured_at, s.plan, s.account_name
 		FROM ollama_quota_values qv
 		JOIN ollama_snapshots s ON s.id = qv.snapshot_id
-		WHERE s.id = (SELECT MAX(id) FROM ollama_snapshots)
+		WHERE s.id = (SELECT id FROM ollama_snapshots ORDER BY captured_at DESC, id DESC LIMIT 1)
 		ORDER BY qv.quota_name ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query latest per-quota: %w", err)
