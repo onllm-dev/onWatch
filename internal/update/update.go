@@ -537,12 +537,12 @@ func replaceBinary(exePath, tmpPath string, logger *slog.Logger) error {
 
 	// Strategy 2: Backup rename (required on Windows where running binaries can't be deleted)
 	logger.Info("Remove failed, trying backup-rename strategy", "path", exePath)
-	if err := os.Rename(exePath, backupPath); err != nil {
+	if err := renameWithRetry(exePath, backupPath, logger); err != nil {
 		return fmt.Errorf("backup rename %s → %s: %w", exePath, backupPath, err)
 	}
-	if err := os.Rename(tmpPath, exePath); err != nil {
+	if err := renameWithRetry(tmpPath, exePath, logger); err != nil {
 		// Try to restore backup
-		os.Rename(backupPath, exePath)
+		renameWithRetry(backupPath, exePath, logger)
 		return fmt.Errorf("swap rename %s → %s: %w", tmpPath, exePath, err)
 	}
 	// Best-effort cleanup
