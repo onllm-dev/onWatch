@@ -2,21 +2,10 @@ package api
 
 import (
 	"encoding/json"
-	"strconv"
+	"fmt"
 	"strings"
 	"time"
 )
-
-// Ollama Cloud quota model.
-//
-// ollama.com exposes account usage through two authenticated JSON endpoints:
-//
-//	GET  /api/usage  - included monthly usage (USD) plus per-model request counts
-//	POST /api/me     - plan tier, account name/email and creation time
-//
-// Neither endpoint returns the monthly dollar cap or the reset time, so those
-// are derived: the cap from the plan tier (see OllamaPlanMonthlyLimit) or a
-// user override, the reset from the account anniversary day or a user override.
 
 // OllamaQuotaFormat mirrors the other quota-list providers.
 type OllamaQuotaFormat string
@@ -26,20 +15,26 @@ const (
 	OllamaQuotaFormatPercent  OllamaQuotaFormat = "percent"
 )
 
-// OllamaQuotaMonthly is the quota key for included monthly usage.
-const OllamaQuotaMonthly = "monthly"
+const (
+	OllamaQuotaMonthly = "monthly"
+	OllamaQuotaSession = "session"
+	OllamaQuotaWeekly  = "weekly"
+)
 
-// OllamaQuota is one tracked quota window.
+// OllamaQuota is one tracked quota window. Used and Limit are in USD when
+// Format is currency, and in percentage points when Format is percent.
 type OllamaQuota struct {
 	Name        string
 	Used        float64
-	Limit       float64 // 0 when the cap is unknown (Free plan without override)
-	Utilization float64 // percent; 0 when Limit is unknown
+	Limit       float64
+	Utilization float64 // percentage of the quota consumed
 	Format      OllamaQuotaFormat
 	ResetsAt    *time.Time
 }
 
-// OllamaModelUsage is the per-model breakdown for the current month.
+// OllamaModelUsage describes a model in the usage history's selected range,
+// not necessarily a billing month. Cost is zero if the API omitted usage_usd;
+// Usage retains the distinction between an omitted value and a reported zero.
 type OllamaModelUsage struct {
 	Name         string
 	RequestCount int
@@ -52,81 +47,192 @@ type OllamaSnapshot struct {
 	CapturedAt time.Time
 	RawJSON    string
 
-	Plan         string // "free", "pro", "max", "team" as reported by /api/me
+	Plan         string
 	AccountName  string
 	AccountEmail string
 
-	MonthlyUsedUSD  float64 // limits.monthly.usage
-	MonthlyLimitUSD float64 // resolved cap, 0 when unknown
-	ExtraCostUSD    float64 // activity.cost (pay-as-you-go spend in the activity period)
-	ActivityStart   *time.Time
-	ActivityEnd     *time.Time
+	// Monthly values are known only for a credit-based included balance.
+	// Their zero values on legacy plans do not indicate monthly usage.
+	MonthlyUsedUSD  float64
+	MonthlyLimitUSD float64
+	// ExtraCostUSD is kept for older snapshots. The current usage API reports
+	// total request value, not extra charges, so new snapshots leave it zero.
+	ExtraCostUSD  float64
+	ActivityStart *time.Time
+	ActivityEnd   *time.Time
 
-	Models []OllamaModelUsage
-	Quotas []OllamaQuota
+	PurchasedBalanceUSD *float64 // remaining unexpired purchased credits
+	Balance             *OllamaBalanceResponse
+	Usage               *OllamaUsageResponse
+	Models              []OllamaModelUsage
+	Quotas              []OllamaQuota
 }
 
-// ollamaFlexFloat accepts JSON numbers or numeric strings ("0.00000").
-type ollamaFlexFloat float64
+// OllamaBalanceResponse is the response to GET /api/balance. Included is
+// either a monthly credit balance or a pair of legacy percentage windows.
+type OllamaBalanceResponse struct {
+	Included  OllamaIncludedBalance  `json:"included"`
+	Purchased OllamaPurchasedBalance `json:"purchased"`
+}
 
-func (f *ollamaFlexFloat) UnmarshalJSON(b []byte) error {
-	s := strings.TrimSpace(string(b))
-	if s == "" || s == "null" {
-		*f = 0
-		return nil
+type OllamaIncludedBalance struct {
+	BalanceUSD   *float64             `json:"balance_usd,omitempty"`
+	AllowanceUSD *float64             `json:"allowance_usd,omitempty"`
+	Period       *OllamaBalancePeriod `json:"period,omitempty"`
+	Session      *OllamaLegacyBalance `json:"session,omitempty"`
+	Weekly       *OllamaLegacyBalance `json:"weekly,omitempty"`
+}
+
+type OllamaBalancePeriod struct {
+	From  time.Time `json:"from"`  // inclusive
+	Until time.Time `json:"until"` // exclusive
+}
+
+// OllamaLegacyBalance is a session or weekly window. Windows end at fixed times
+// (every 5 hours, and Monday 00:00 UTC), so ResetsAt does not move with usage.
+type OllamaLegacyBalance struct {
+	RemainingPercent *float64  `json:"remaining_percent"`
+	ResetsAt         time.Time `json:"resets_at"`
+}
+
+type OllamaPurchasedBalance struct {
+	BalanceUSD *float64 `json:"balance_usd"`
+}
+
+// ParseOllamaBalance accepts both documented shapes. Only the amounts that make
+// up a quota are required: any other missing field stays unknown, so it neither
+// fails the poll nor becomes a reported zero.
+func ParseOllamaBalance(data []byte) (*OllamaBalanceResponse, error) {
+	var resp OllamaBalanceResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, err
 	}
-	if s[0] == '"' {
-		var str string
-		if err := json.Unmarshal(b, &str); err != nil {
-			return err
+	i := resp.Included
+	credits := i.BalanceUSD != nil && i.AllowanceUSD != nil
+	windows := false
+	for name, window := range map[string]*OllamaLegacyBalance{"session": i.Session, "weekly": i.Weekly} {
+		if window == nil || window.RemainingPercent == nil {
+			continue
 		}
-		str = strings.TrimSpace(strings.TrimPrefix(str, "$"))
-		if str == "" {
-			*f = 0
-			return nil
+		if *window.RemainingPercent < 0 || *window.RemainingPercent > 100 {
+			return nil, fmt.Errorf("included.%s.remaining_percent outside 0-100", name)
 		}
-		v, err := strconv.ParseFloat(strings.ReplaceAll(str, ",", ""), 64)
-		if err != nil {
-			return err
-		}
-		*f = ollamaFlexFloat(v)
-		return nil
+		windows = true
 	}
-	var v float64
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
+	if credits == windows {
+		return nil, fmt.Errorf("included must contain either credits or usage windows")
 	}
-	*f = ollamaFlexFloat(v)
+	if p := i.Period; p != nil && !p.Until.IsZero() && !p.Until.After(p.From) {
+		return nil, fmt.Errorf("included period ends before it starts")
+	}
+	return &resp, nil
+}
+
+// OllamaUsageMetrics uses pointers for optional amounts and for request_count
+// so a missing value cannot be mistaken for a measured zero. InputTokens
+// already includes CachedInputTokens.
+type OllamaUsageMetrics struct {
+	RequestCount      *int     `json:"request_count"`
+	UsageUSD          *float64 `json:"usage_usd,omitempty"`
+	InputTokens       *int64   `json:"input_tokens,omitempty"`
+	CachedInputTokens *int64   `json:"cached_input_tokens,omitempty"`
+	OutputTokens      *int64   `json:"output_tokens,omitempty"`
+}
+
+type OllamaUsageGroup struct {
+	Model string `json:"model"`
+	OllamaUsageMetrics
+}
+
+type OllamaUsageSummary struct {
+	OllamaUsageMetrics
+	Groups    []OllamaUsageGroup  `json:"groups"`
+	Remainder *OllamaUsageMetrics `json:"remainder,omitempty"`
+}
+
+type OllamaUsageBucket struct {
+	From    time.Time `json:"from"`
+	Until   time.Time `json:"until"`
+	Partial bool      `json:"partial,omitempty"`
+	OllamaUsageSummary
+}
+
+// OllamaUsageResponse is the current GET /api/usage history response. The
+// selected range is separate from the included balance's billing period.
+type OllamaUsageResponse struct {
+	Range       string              `json:"range"`
+	Scope       string              `json:"scope"`
+	Granularity string              `json:"granularity"`
+	GroupBy     string              `json:"group_by,omitempty"`
+	From        time.Time           `json:"from"`
+	Until       time.Time           `json:"until"`
+	Totals      OllamaUsageSummary  `json:"totals"`
+	Buckets     []OllamaUsageBucket `json:"buckets"`
+}
+
+func validateOllamaMetrics(m OllamaUsageMetrics) error {
+	if m.RequestCount == nil || *m.RequestCount < 0 {
+		return fmt.Errorf("missing or invalid request_count")
+	}
 	return nil
 }
 
-type ollamaUsageModel struct {
-	Name         string          `json:"name"`
-	RequestCount int             `json:"request_count"`
-	Cost         ollamaFlexFloat `json:"cost"`
+func validateOllamaSummary(s OllamaUsageSummary, grouped bool) error {
+	if err := validateOllamaMetrics(s.OllamaUsageMetrics); err != nil {
+		return err
+	}
+	if grouped && s.Groups == nil {
+		return fmt.Errorf("missing model groups")
+	}
+	for _, g := range s.Groups {
+		if g.Model == "" {
+			return fmt.Errorf("missing group model")
+		}
+		if err := validateOllamaMetrics(g.OllamaUsageMetrics); err != nil {
+			return err
+		}
+	}
+	if s.Remainder != nil {
+		if err := validateOllamaMetrics(*s.Remainder); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// OllamaUsageResponse is the JSON body of GET https://ollama.com/api/usage.
-type OllamaUsageResponse struct {
-	Activity struct {
-		Cost   ollamaFlexFloat `json:"cost"`
-		Period struct {
-			Type       string     `json:"type"`
-			StartingAt *time.Time `json:"starting_at"`
-			EndingAt   *time.Time `json:"ending_at"`
-		} `json:"period"`
-		Models []ollamaUsageModel `json:"models"`
-	} `json:"activity"`
-	Limits struct {
-		Monthly struct {
-			Usage  ollamaFlexFloat    `json:"usage"`
-			Models []ollamaUsageModel `json:"models"`
-		} `json:"monthly"`
-	} `json:"limits"`
+// ParseOllamaUsage decodes the documented usage history, including groups,
+// buckets and the remainder. Legacy usage may contain only request counts.
+func ParseOllamaUsage(data []byte) (*OllamaUsageResponse, error) {
+	var resp OllamaUsageResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, err
+	}
+	if resp.From.IsZero() || resp.Until.IsZero() || resp.Until.Before(resp.From) || resp.Buckets == nil {
+		return nil, fmt.Errorf("incomplete usage history")
+	}
+	if (resp.Range != "24h" && resp.Range != "7d" && resp.Range != "30d") ||
+		(resp.Scope != "self" && resp.Scope != "team") ||
+		(resp.Range == "24h" && resp.Granularity != "hour") ||
+		(resp.Range != "24h" && resp.Granularity != "day") ||
+		(resp.GroupBy != "" && resp.GroupBy != "model") {
+		return nil, fmt.Errorf("unsupported usage range, scope, granularity or grouping")
+	}
+	grouped := resp.GroupBy == "model"
+	if err := validateOllamaSummary(resp.Totals, grouped); err != nil {
+		return nil, fmt.Errorf("totals: %w", err)
+	}
+	for i, b := range resp.Buckets {
+		if b.From.IsZero() || b.Until.IsZero() || b.Until.Before(b.From) {
+			return nil, fmt.Errorf("bucket %d: invalid period", i)
+		}
+		if err := validateOllamaSummary(b.OllamaUsageSummary, grouped); err != nil {
+			return nil, fmt.Errorf("bucket %d: %w", i, err)
+		}
+	}
+	return &resp, nil
 }
 
-// OllamaMeResponse is the JSON body of POST https://ollama.com/api/me.
-// ollama.com serialises this struct with Go field names, hence the casing.
+// OllamaMeResponse is the best-effort account response from POST /api/me.
 type OllamaMeResponse struct {
 	Email     string     `json:"Email"`
 	Name      string     `json:"Name"`
@@ -134,16 +240,6 @@ type OllamaMeResponse struct {
 	CreatedAt *time.Time `json:"CreatedAt"`
 }
 
-// ParseOllamaUsage decodes the /api/usage body.
-func ParseOllamaUsage(data []byte) (*OllamaUsageResponse, error) {
-	var resp OllamaUsageResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// ParseOllamaMe decodes the /api/me body.
 func ParseOllamaMe(data []byte) (*OllamaMeResponse, error) {
 	var resp OllamaMeResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -152,24 +248,76 @@ func ParseOllamaMe(data []byte) (*OllamaMeResponse, error) {
 	return &resp, nil
 }
 
-// OllamaPlanMonthlyLimit returns the included monthly usage in USD for a plan
-// tier as published on ollama.com/pricing, or 0 when unknown. The Free plan
-// includes "starter usage" with no published dollar figure.
-func OllamaPlanMonthlyLimit(plan string) float64 {
-	switch strings.ToLower(strings.TrimSpace(plan)) {
-	case "pro":
-		return 60
-	case "max":
-		return 300
-	case "team":
-		return 1000
+// ollamaReportedReset returns nil when the API did not report a reset time.
+func ollamaReportedReset(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
 	}
-	return 0
+	return &t
 }
 
-// OllamaNextReset returns the next monthly reset after now, anchored to the
-// day of month (and time of day) of anchor. Days past the end of a shorter
-// month clamp to that month's last day, matching billing anniversaries.
+// BuildOllamaSnapshot combines current balance with optional usage history
+// and account information. Usage costs are not necessarily extra charges.
+func BuildOllamaSnapshot(balance *OllamaBalanceResponse, usage *OllamaUsageResponse, me *OllamaMeResponse, rawJSON string, capturedAt time.Time) *OllamaSnapshot {
+	snap := &OllamaSnapshot{CapturedAt: capturedAt.UTC(), RawJSON: rawJSON, Balance: balance, Usage: usage}
+	if me != nil {
+		snap.Plan = strings.ToLower(strings.TrimSpace(me.Plan))
+		snap.AccountName = strings.TrimSpace(me.Name)
+		snap.AccountEmail = strings.TrimSpace(me.Email)
+	}
+	if balance != nil {
+		snap.PurchasedBalanceUSD = balance.Purchased.BalanceUSD
+		i := balance.Included
+		if i.BalanceUSD != nil && i.AllowanceUSD != nil {
+			snap.MonthlyLimitUSD = *i.AllowanceUSD
+			snap.MonthlyUsedUSD = *i.AllowanceUSD - *i.BalanceUSD
+			util := 0.0
+			if snap.MonthlyLimitUSD > 0 {
+				util = snap.MonthlyUsedUSD / snap.MonthlyLimitUSD * 100
+			}
+			var reset *time.Time
+			if i.Period != nil {
+				reset = ollamaReportedReset(i.Period.Until)
+			}
+			snap.Quotas = append(snap.Quotas, OllamaQuota{
+				Name: OllamaQuotaMonthly, Used: snap.MonthlyUsedUSD, Limit: snap.MonthlyLimitUSD,
+				Utilization: util, Format: OllamaQuotaFormatCurrency, ResetsAt: reset,
+			})
+		} else {
+			for _, item := range []struct {
+				name   string
+				window *OllamaLegacyBalance
+			}{{OllamaQuotaSession, i.Session}, {OllamaQuotaWeekly, i.Weekly}} {
+				if item.window == nil || item.window.RemainingPercent == nil {
+					continue
+				}
+				used := 100 - *item.window.RemainingPercent
+				snap.Quotas = append(snap.Quotas, OllamaQuota{
+					Name: item.name, Used: used, Limit: 100, Utilization: used,
+					Format: OllamaQuotaFormatPercent, ResetsAt: ollamaReportedReset(item.window.ResetsAt),
+				})
+			}
+		}
+	}
+	if usage != nil {
+		snap.ActivityStart = &usage.From
+		snap.ActivityEnd = &usage.Until
+		for _, group := range usage.Totals.Groups {
+			model := OllamaModelUsage{Name: group.Model}
+			if group.RequestCount != nil {
+				model.RequestCount = *group.RequestCount
+			}
+			if group.UsageUSD != nil {
+				model.Cost = *group.UsageUSD
+			}
+			snap.Models = append(snap.Models, model)
+		}
+	}
+	return snap
+}
+
+// OllamaNextReset and OllamaResetAnchor remain for compatibility with older
+// snapshots. Current quota resets come from /api/balance instead.
 func OllamaNextReset(anchor, now time.Time) time.Time {
 	anchor = anchor.UTC()
 	now = now.UTC()
@@ -177,7 +325,6 @@ func OllamaNextReset(anchor, now time.Time) time.Time {
 	h, m, s := anchor.Clock()
 	candidate := ollamaAnchoredDate(now.Year(), now.Month(), day, h, m, s)
 	if !candidate.After(now) {
-		// Step to the next month via its 1st so a 31st never rolls over twice.
 		firstOfNext := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 		candidate = ollamaAnchoredDate(firstOfNext.Year(), firstOfNext.Month(), day, h, m, s)
 	}
@@ -192,12 +339,10 @@ func ollamaAnchoredDate(year int, month time.Month, day, h, m, s int) time.Time 
 	return time.Date(year, month, day, h, m, s, 0, time.UTC)
 }
 
-// OllamaResetAnchor picks the anniversary anchor: an explicit day-of-month
-// override wins, otherwise the account creation time, otherwise nil.
 func OllamaResetAnchor(resetDay int, createdAt *time.Time, now time.Time) *time.Time {
 	if resetDay >= 1 && resetDay <= 31 {
 		t := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, resetDay-1)
-		if t.Day() != resetDay { // clamped by a short month; keep the requested day via a long month
+		if t.Day() != resetDay {
 			t = time.Date(2000, time.January, resetDay, 0, 0, 0, 0, time.UTC)
 		}
 		return &t
@@ -208,84 +353,15 @@ func OllamaResetAnchor(resetDay int, createdAt *time.Time, now time.Time) *time.
 	return nil
 }
 
-// BuildOllamaSnapshot combines the two API responses into a snapshot.
-// monthlyLimitOverride > 0 replaces the plan-derived cap; resetDay 1-31
-// replaces the account-anniversary reset anchor.
-func BuildOllamaSnapshot(usage *OllamaUsageResponse, me *OllamaMeResponse, rawJSON string, monthlyLimitOverride float64, resetDay int, capturedAt time.Time) *OllamaSnapshot {
-	capturedAt = capturedAt.UTC()
-	snap := &OllamaSnapshot{
-		CapturedAt: capturedAt,
-		RawJSON:    rawJSON,
-	}
-	if me != nil {
-		snap.Plan = strings.ToLower(strings.TrimSpace(me.Plan))
-		snap.AccountName = strings.TrimSpace(me.Name)
-		snap.AccountEmail = strings.TrimSpace(me.Email)
-	}
-	if usage != nil {
-		snap.MonthlyUsedUSD = float64(usage.Limits.Monthly.Usage)
-		snap.ExtraCostUSD = float64(usage.Activity.Cost)
-		snap.ActivityStart = usage.Activity.Period.StartingAt
-		snap.ActivityEnd = usage.Activity.Period.EndingAt
-
-		costByModel := make(map[string]float64, len(usage.Activity.Models))
-		for _, m := range usage.Activity.Models {
-			costByModel[m.Name] = float64(m.Cost)
-		}
-		for _, m := range usage.Limits.Monthly.Models {
-			snap.Models = append(snap.Models, OllamaModelUsage{
-				Name:         m.Name,
-				RequestCount: m.RequestCount,
-				Cost:         costByModel[m.Name],
-			})
-		}
-	}
-
-	limit := monthlyLimitOverride
-	if limit <= 0 {
-		limit = OllamaPlanMonthlyLimit(snap.Plan)
-	}
-	snap.MonthlyLimitUSD = limit
-
-	var createdAt *time.Time
-	if me != nil {
-		createdAt = me.CreatedAt
-	}
-	var resetsAt *time.Time
-	if anchor := OllamaResetAnchor(resetDay, createdAt, capturedAt); anchor != nil {
-		t := OllamaNextReset(*anchor, capturedAt)
-		resetsAt = &t
-	}
-
-	util := 0.0
-	if limit > 0 {
-		util = snap.MonthlyUsedUSD / limit * 100
-		if util < 0 {
-			util = 0
-		}
-	}
-	snap.Quotas = []OllamaQuota{{
-		Name:        OllamaQuotaMonthly,
-		Used:        snap.MonthlyUsedUSD,
-		Limit:       limit,
-		Utilization: util,
-		Format:      OllamaQuotaFormatCurrency,
-		ResetsAt:    resetsAt,
-	}}
-	return snap
-}
-
-// ApplyResetAnchor recomputes the monthly quota's ResetsAt from a learned
-// anchor (the moment a real reset was observed), overriding the
-// account-anniversary guess. Explicit OLLAMA_RESET_DAY handling is the
-// caller's responsibility.
+// ApplyResetAnchor fills a missing reset on a historical monthly quota. It
+// must never replace an authoritative reset returned by /api/balance.
 func (s *OllamaSnapshot) ApplyResetAnchor(anchor time.Time) {
 	if s == nil || anchor.IsZero() {
 		return
 	}
 	next := OllamaNextReset(anchor, s.CapturedAt)
 	for i := range s.Quotas {
-		if s.Quotas[i].Name == OllamaQuotaMonthly {
+		if s.Quotas[i].Name == OllamaQuotaMonthly && s.Quotas[i].ResetsAt == nil {
 			t := next
 			s.Quotas[i].ResetsAt = &t
 		}

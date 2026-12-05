@@ -441,6 +441,13 @@ func TestStoreSampledRangeKeepsEnds(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("insert grok %d: %v", i, err)
 		}
+		if _, err := s.InsertOllamaSnapshot(&api.OllamaSnapshot{
+			CapturedAt: at,
+			RawJSON:    "{}",
+			Quotas:     []api.OllamaQuota{{Name: "monthly", Utilization: float64(i)}},
+		}); err != nil {
+			t.Fatalf("insert ollama %d: %v", i, err)
+		}
 	}
 
 	snaps, err := s.QueryAnthropicRangeSampled(base, base.Add(1000*time.Minute))
@@ -473,6 +480,27 @@ func TestStoreSampledRangeKeepsEnds(t *testing.T) {
 	for _, snap := range grokSnaps {
 		if len(snap.Quotas) != 1 || snap.Quotas[0].Name != "credits" {
 			t.Fatalf("grok snapshot %v quotas = %+v, want one credits row", snap.CapturedAt, snap.Quotas)
+		}
+	}
+
+	ollamaSnaps, err := s.QueryOllamaRangeSampled(base, base.Add(1000*time.Minute))
+	if err != nil {
+		t.Fatalf("QueryOllamaRangeSampled: %v", err)
+	}
+	if len(ollamaSnaps) == 0 || len(ollamaSnaps) > 200 {
+		t.Fatalf("sampled %d ollama snapshots, want 1..200", len(ollamaSnaps))
+	}
+	if !ollamaSnaps[0].CapturedAt.Equal(base) {
+		t.Errorf("first sampled ollama snapshot %v, want %v", ollamaSnaps[0].CapturedAt, base)
+	}
+	if last := ollamaSnaps[len(ollamaSnaps)-1]; !last.CapturedAt.Equal(base.Add(999 * time.Minute)) {
+		t.Errorf("last sampled ollama snapshot %v, want %v", last.CapturedAt, base.Add(999*time.Minute))
+	}
+	for _, snap := range ollamaSnaps {
+		// Each fixture row stores its minute offset as utilization, so this
+		// also proves every sampled snapshot got its own quota values.
+		if len(snap.Quotas) != 1 || snap.Quotas[0].Name != "monthly" || snap.Quotas[0].Utilization != snap.CapturedAt.Sub(base).Minutes() {
+			t.Fatalf("ollama snapshot %v quotas = %+v, want its own monthly row", snap.CapturedAt, snap.Quotas)
 		}
 	}
 }

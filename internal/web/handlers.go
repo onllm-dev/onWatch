@@ -4164,7 +4164,7 @@ func (h *Handler) historyBoth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.config.HasProvider("ollama") && providerTelemetryEnabled(visibility, "ollama") && h.store != nil {
-		snapshots, err := h.store.QueryOllamaRange(start, now, 200)
+		snapshots, err := h.store.QueryOllamaRangeSampled(start, now)
 		if err != nil {
 			historyErrors["ollama"] = "history read failed"
 		} else {
