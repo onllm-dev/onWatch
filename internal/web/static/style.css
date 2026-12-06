@@ -690,7 +690,15 @@ button, input, select { font-family: inherit; }
   max-width: var(--layout-max-width);
   margin: 0 auto;
   width: 100%;
+  /* The footer starts below the fold, so content arriving after the first
+     paint never pushes a visible footer away. */
+  min-height: 100vh;
 }
+
+/* Until the quota cards arrive, their grid keeps the height it had on the
+   last visit (set by theme-init.js), or one card row on a first visit, so
+   the chart and insights below do not jump down. */
+.quota-grid:empty:not(.quota-grid-settled) { min-height: var(--quota-grid-reserve, 232px); }
 
 /* Welcome banner */
 .welcome-banner {
@@ -4826,11 +4834,14 @@ body.accounts-overview-mode #sessions-section {
   .overview-split > .chart-section .chart-container { flex: 1; min-height: 300px; height: auto; }
   .overview-split > .chart-section .chart-container > canvas { position: absolute; inset: 0; }
   .overview-split > .insights-panel { grid-column: 2; grid-row: 1; }
-  /* KPI tiles share the panel width: two tiles split it, three fill it. */
+  /* KPI tiles share the panel width: two tiles split it, three fill it.
+     The narrow minimum keeps three tiles on one row at 1280px instead of
+     two and an orphan. */
   .overview-split .insights-stats {
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
     max-width: none;
   }
+  .overview-split .insight-stat { padding: var(--space-3) var(--space-2); }
   .overview-split .insights-cards .insight-card-values {
     flex-direction: column;
     align-items: flex-end;
@@ -4918,8 +4929,10 @@ body.accounts-overview-mode #sessions-section {
 .provider-card-link:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 4px; }
 .provider-card-header { padding: 12px 16px; }
 .provider-card-body { padding: 16px; }
+/* Three quotas sit in one row wherever a provider card is wide enough, so a
+   provider's numbers read as one line instead of two rows and a gap. */
 .all-providers-view .provider-kpis {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
 }
 .all-providers-view .provider-kpi-card { padding: 14px 16px; }
 .all-providers-view .provider-kpi-card .usage-percent { font-size: var(--text-section); }
@@ -4943,8 +4956,8 @@ body.accounts-overview-mode #sessions-section {
   color: var(--text-secondary);
   font-weight: 500;
 }
-/* Compact KPI cards inside All view columns: one-line titles, the countdown
-   chip carries the reset, and summary tiles are quiet. */
+/* Compact KPI cards inside All view columns: small titles, the reset time
+   labelled in the footer, and quiet summary tiles. */
 .all-providers-view .provider-kpi-card .quota-title {
   font-size: var(--text-caption);
   min-width: 0;
@@ -4956,6 +4969,32 @@ body.accounts-overview-mode #sessions-section {
 }
 .all-providers-view .provider-kpi-card .quota-title-block { min-width: 0; }
 .all-providers-view .provider-kpi-card .reset-time { display: none; }
+/* The time to reset is labelled in the footer here; the bare header chip
+   needed decoding and took the title's room. */
+.kpi-resets-in { display: none; }
+.all-providers-view .provider-kpi-card .card-header .countdown { display: none; }
+.all-providers-view .provider-kpi-card .kpi-resets-in {
+  display: inline;
+  font-size: var(--text-caption);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.all-providers-view .provider-kpi-card .card-footer { flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.all-providers-view .provider-kpi-card .card-header { margin-bottom: var(--space-2); }
+/* Three compact cards across: a caption-size title keeps "Weekly All-Model"
+   on one line, so the three percentages line up. */
+.all-providers-view .provider-kpi-card .quota-title { gap: 6px; }
+.all-providers-view .provider-kpi-card .quota-icon { width: 16px; height: 16px; }
+/* Cards in one row share their row heights (header, numbers, bar, footer),
+   so a title that wraps does not push its percentage out of line. */
+@supports (grid-template-rows: subgrid) {
+  .all-providers-view .provider-kpi-card {
+    display: grid;
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: 0;
+  }
+}
 .all-providers-view .provider-kpi-card .card-footer { margin-top: var(--space-2); }
 .all-providers-view .provider-mini-insight {
   min-height: 0;
@@ -4968,3 +5007,50 @@ body.accounts-overview-mode #sessions-section {
 .all-providers-view .provider-mini-insight.severity-negative {
   background: color-mix(in srgb, var(--status-danger) 8%, var(--surface-card-alt));
 }
+
+/* Phones: the percentage and its caption share a line and the card spacing
+   tightens, so a provider's three quotas fit on the first screen. */
+@media (max-width: 480px) {
+  .quota-card .progress-stats {
+    flex-direction: row;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+  .quota-card .usage-percent,
+  .quota-card .usage-fraction { margin-bottom: 0; }
+  .quota-card .card-header { margin-bottom: var(--space-3); }
+  .quota-card .progress-wrapper { margin-bottom: var(--space-3); }
+}
+
+/* Touch screens: every control gets a finger-sized (44px) target. Glyphs
+   stay their size; only the hit area grows. */
+@media (pointer: coarse) {
+  .range-btn,
+  .filter-pill,
+  .codex-profile-trigger,
+  .insights-more-btn,
+  .page-btn,
+  .page-size-select,
+  .header-btn,
+  .notification-bell,
+  .theme-toggle,
+  .provider-nav-all,
+  #provider-switcher-trigger,
+  .insights-cards .insight-card-header {
+    min-height: 44px;
+  }
+  .page-btn,
+  .header-btn,
+  .notification-bell,
+  .theme-toggle,
+  #scroll-top {
+    min-width: 44px;
+  }
+  #scroll-top { min-height: 44px; }
+  .footer-link { display: inline-block; padding: var(--space-3) 0; }
+}
+
+/* A link inside a sentence is underlined so it does not read as plain text. */
+.footer-heart .footer-link { text-decoration: underline; text-underline-offset: 2px; }

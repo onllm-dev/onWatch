@@ -267,6 +267,7 @@ Object.assign(globalThis, {
   allViewEntryIsWaiting,
   pickAnthropicAccount,
   populateAnthropicAccountMenu,
+  quotaGridHeightKey,
   switchAnthropicAccount,
   requestAccountChanged,
   chartAccountLabel,
@@ -1021,6 +1022,28 @@ function initAnthropicAccountMenu() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeAnthropicAccountMenu(menu.contains(document.activeElement));
   });
+}
+
+// ── Stable first paint ──
+// theme-init.js reserves the quota cards' height from the last visit before
+// the first paint (--quota-grid-reserve), so the chart and insights below do
+// not jump when the cards arrive. This records that height; the key must match
+// theme-init.js: provider from the URL, width in 100px steps.
+
+function quotaGridHeightKey() {
+  const provider = new URLSearchParams(window.location.search).get('provider') || '';
+  return `onwatch-grid-h:${provider}:${Math.round(window.innerWidth / 100)}`;
+}
+
+function rememberQuotaGridHeight() {
+  const grid = document.querySelector('.quota-grid[data-provider]');
+  if (!grid || typeof ResizeObserver !== 'function') return;
+  new ResizeObserver(() => {
+    if (grid.childElementCount === 0) return;
+    const height = Math.round(grid.getBoundingClientRect().height);
+    if (height <= 0) return;
+    try { localStorage.setItem(quotaGridHeightKey(), String(height)); } catch (e) { /* storage disabled */ }
+  }).observe(grid);
 }
 
 // ── Insight Visibility (DB-persisted) ──
@@ -4309,6 +4332,8 @@ function animateValue(el, from, to, duration, formatter) {
 function startCountdowns() {
   if (State.countdownInterval) clearInterval(State.countdownInterval);
   State.countdownInterval = setInterval(() => {
+    // The chip shows only a duration; say what it counts down to.
+    document.querySelectorAll('.countdown:not([title])').forEach(el => { el.title = 'Time until this limit resets'; });
     Object.keys(State.currentQuotas).forEach(type => {
       const data = State.currentQuotas[type];
       if (data && data.timeUntilResetSeconds > 0) {
@@ -8592,6 +8617,7 @@ function renderProviderKPIHTML(quotas, provider) {
           ${escapeHTML(statusCfg.label)}
         </span>
         <span class="reset-time"${resetAttr}>${escapeHTML(resetText)}</span>
+        ${quota.timeUntilResetSeconds > 0 ? `<span class="kpi-resets-in">resets in ${escapeHTML(countdown)}</span>` : ''}
       </footer>
     </article>`;
   }).join('');
@@ -15186,6 +15212,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadAnthropicAccounts();
   }
   initAnthropicAccountMenu();
+  rememberQuotaGridHeight();
   loadAPIIntegrationsPreferences();
 
   initTheme();
@@ -15210,7 +15237,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Critical path: fetch above-fold data in parallel
     Promise.all([
       loadHiddenInsights(),
-      fetchCurrent(),
+      // The reserved card height (see rememberQuotaGridHeight) only holds
+      // until the first current-data read settles: a provider with nothing to
+      // show must not keep an empty block.
+      fetchCurrent().finally(() => {
+        document.querySelectorAll('.quota-grid').forEach(g => g.classList.add('quota-grid-settled'));
+      }),
       fetchDeepInsights(),
       fetchHistory('6h'),
     ]);

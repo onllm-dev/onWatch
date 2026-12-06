@@ -27,11 +27,61 @@ def guard(route):
         route.abort()
 
 
+def run_probe(browser, probe_path):
+    """ONWATCH_UI_PREVIEW_PROBE: run a read-only DOM probe script on each page
+    at a laptop and a phone width (light theme) and save its report as JSON,
+    with a viewport screenshot of what a first look shows."""
+    import json
+    probe = open(probe_path).read()
+    for vp_name, (w, h) in {"laptop": (1280, 800), "phone": (390, 844)}.items():
+        touch = vp_name == "phone"  # a phone has a coarse pointer
+        ctx = browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=1,
+                                  has_touch=touch, is_mobile=touch)
+        ctx.add_cookies([{"name": "onwatch_session", "value": token, "url": base}])
+        ctx.add_init_script("localStorage.setItem('onwatch-theme', 'light');")
+        ctx.route("**/*", guard)
+        page = ctx.new_page()
+        extra = os.environ.get("ONWATCH_UI_PREVIEW_PROBE_EXTRA")
+        for provider in pages:
+            # A first visit, then a return visit: the probe reports on the
+            # return visit, the extra script runs after both.
+            first = None
+            load_only = {}
+            for visit in (1, 2):
+                page.goto(f"{base}/?provider={provider}", wait_until="networkidle")
+                page.wait_for_timeout(1500)
+                if extra:
+                    # Before any scroll: what the first screen does on load.
+                    load_only[visit] = page.evaluate(open(extra).read())
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                page.wait_for_timeout(800)
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(2500)
+                if visit == 1 and extra:
+                    first = page.evaluate(open(extra).read())
+            page.screenshot(path=os.path.join(out, f"probe-{provider}-{vp_name}.png"))
+            # Evaluated, not injected as a script tag: the dashboard CSP blocks
+            # inline scripts.
+            report = page.evaluate("() => { window.__UX_PROBE_OPTIONS = { maxExamples: 200 }; " + probe + "\n; return window.__uxProbe; }")
+            if extra:
+                report["extra"] = page.evaluate(open(extra).read())
+                report["extra_first_visit"] = first
+                report["load_only"] = load_only
+            with open(os.path.join(out, f"probe-{provider}-{vp_name}.json"), "w") as f:
+                json.dump(report, f, indent=1, default=str)
+            print("probed", provider, vp_name)
+        ctx.close()
+
+
 with sync_playwright() as p:
     # ONWATCH_UI_PREVIEW_BROWSER: a Chromium/headless-shell binary, used when
     # the Playwright-managed one is missing or a different build.
     exe = os.environ.get("ONWATCH_UI_PREVIEW_BROWSER") or None
     browser = p.chromium.launch(executable_path=exe)
+    if os.environ.get("ONWATCH_UI_PREVIEW_PROBE"):
+        run_probe(browser, os.environ["ONWATCH_UI_PREVIEW_PROBE"])
+        browser.close()
+        sys.exit(0)
     for theme in ("light", "dark"):
         for vp_name, (w, h) in viewports.items():
             ctx = browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=1)

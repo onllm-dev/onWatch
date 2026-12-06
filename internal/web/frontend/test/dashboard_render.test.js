@@ -12,6 +12,7 @@ const {
   allViewEntryIsWaiting,
   pickAnthropicAccount,
   populateAnthropicAccountMenu,
+  quotaGridHeightKey,
   switchAnthropicAccount,
   requestAccountChanged,
   chartAccountLabel,
@@ -504,5 +505,18 @@ describe('Anthropic account picker', () => {
     const reason = document.getElementById('chart-stale-dot').getAttribute('title');
     expect(reason).toContain('Showing Ann (Pro) data');
     expect(reason).toContain('Ann (Max 5x) failed to load');
+  });
+});
+
+describe('stable first paint', () => {
+  // theme-init.js runs in <head>, before the dashboard script, and reads the
+  // height the dashboard recorded. If the two keys drift apart the chart and
+  // insights jump down again on every load.
+  it('reserves the card height the dashboard recorded for this page', () => {
+    localStorage.setItem(quotaGridHeightKey(), '480');
+    document.documentElement.style.removeProperty('--quota-grid-reserve');
+    new Function(readFileSync(resolve(__dirname, '../../static/theme-init.js'), 'utf8'))();
+    expect(document.documentElement.style.getPropertyValue('--quota-grid-reserve')).toBe('480px');
+    localStorage.removeItem(quotaGridHeightKey());
   });
 });
