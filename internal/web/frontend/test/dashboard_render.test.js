@@ -114,6 +114,14 @@ describe('dashboard output escaping', () => {
     expect(card.getAttribute('aria-label')).toBe(`${ATTR_PAYLOAD} Five`);
   });
 
+  it('escapes insight text', () => {
+    const el = container('insights');
+    el.innerHTML = buildInsightCardsHTML([{ title: PAYLOAD, metric: PAYLOAD, sublabel: PAYLOAD, description: PAYLOAD, severity: 'info' }]);
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.querySelector('.insight-card-title').textContent).toBe(PAYLOAD);
+    expect(el.querySelector('.insight-card-desc').textContent).toBe(PAYLOAD);
+  });
+
   it('escapes quota names and cycle ids in the cycles and overview tables', () => {
     const row = { cycleId: PAYLOAD, cycleStart: AT, cycleEnd: AT, totalDelta: 1, crossQuotas: [{ name: PAYLOAD, percent: 10, delta: 0 }] };
     showProvider('anthropic');
@@ -150,6 +158,50 @@ describe('dashboard output escaping', () => {
     const button = el.querySelector('button');
     expect(button.hasAttribute('onmouseover')).toBe(false);
     expect(button.dataset.name).toBe(ATTR_PAYLOAD);
+  });
+});
+
+describe('insight cards', () => {
+  function renderCard() {
+    const el = container('insights-cards');
+    renderInsightCards(el, [{ title: 'Usage', metric: '42%', description: 'Details', key: 'usage', severity: 'info' }]);
+    return el.querySelector('.insight-card');
+  }
+
+  it('keeps the hide button outside the expand control', () => {
+    const card = renderCard();
+    const toggle = card.querySelector('[role="button"]');
+    expect(card.getAttribute('role')).toBeNull();
+    expect(toggle.classList.contains('insight-card-header')).toBe(true);
+    expect(toggle.getAttribute('tabindex')).toBe('0');
+    expect(toggle.querySelector('button')).toBeNull();
+    expect(card.querySelector('.insight-eye-btn').closest('[role="button"]')).toBeNull();
+    expect(toggle.getAttribute('aria-controls')).toBe(card.querySelector('.insight-card-detail').id);
+  });
+
+  it('expands from the keyboard and hides a collapsed detail from assistive tech', () => {
+    const card = renderCard();
+    const toggle = card.querySelector('.insight-card-header');
+    const detail = card.querySelector('.insight-card-detail');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(detail.getAttribute('aria-hidden')).toBe('true');
+
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(card.classList.contains('expanded')).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(detail.getAttribute('aria-hidden')).toBe('false');
+
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(card.classList.contains('expanded')).toBe(false);
+    expect(detail.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('does not toggle the card when the hide button is used', () => {
+    // Hiding saves the preference through the API.
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })));
+    const card = renderCard();
+    card.querySelector('.insight-eye-btn').click();
+    expect(card.classList.contains('expanded')).toBe(false);
   });
 });
 

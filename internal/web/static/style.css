@@ -4590,3 +4590,9 @@ body.accounts-overview-mode #sessions-section {
 .provider-intro-settings {
   margin-bottom: 20px;
 }
+
+/* ui-data lane: insight card controls controls.
+   The insight header is the expand control; the hide (eye) button is now its
+   sibling, so it is placed against the card (12px padding) where the header put it. */
+.insight-card > .insight-eye-btn { top: 12px; right: 12px; }
+.insight-eye-btn:focus-visible { opacity: 1; }
