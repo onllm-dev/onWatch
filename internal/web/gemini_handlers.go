@@ -395,7 +395,9 @@ func (h *Handler) buildGeminiInsights(hidden map[string]bool, _ time.Duration) i
 			item.Metric = "Idle"
 			if resetStr != "" {
 				item.Sublabel = fmt.Sprintf("resets in %s", resetStr)
-			} else {
+			}
+			warnIdleNearLimit(&item, fq.UsagePercent)
+			if item.Sublabel == "" {
 				item.Sublabel = fmt.Sprintf("%.0f%% used", fq.UsagePercent)
 			}
 		} else {

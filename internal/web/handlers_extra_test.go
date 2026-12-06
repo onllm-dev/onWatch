@@ -11357,6 +11357,69 @@ func TestHandler_BuildAnthropicInsights_IdleRate(t *testing.T) {
 	}
 }
 
+// A quota that is idle but nearly used up is not neutral news: the row warns
+// and shows how much is used, so it agrees with the Danger card beside it. A
+// quota idle with plenty left stays a quiet "Idle".
+func TestHandler_BuildAnthropicInsights_IdleNearLimitWarns(t *testing.T) {
+	t.Parallel()
+	s, _ := store.New(":memory:")
+	defer s.Close()
+
+	now := time.Now().UTC()
+	fiveReset := now.Add(3 * time.Hour)
+	weekReset := now.Add(4 * 24 * time.Hour)
+	for i := 0; i < 15; i++ {
+		s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{
+			CapturedAt: now.Add(-time.Duration(15-i) * 5 * time.Minute),
+			Quotas: []api.AnthropicQuota{
+				{Name: "five_hour", Utilization: 25.0, ResetsAt: &fiveReset},
+				{Name: "seven_day", Utilization: 87.0, ResetsAt: &weekReset},
+			},
+			RawJSON: `{}`,
+		})
+	}
+	h := NewHandler(s, nil, nil, nil, createTestConfigWithAnthropic())
+	h.SetAnthropicTracker(tracker.NewAnthropicTracker(s, nil))
+	resp := h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour)
+
+	byKey := map[string]insightItem{}
+	for _, item := range resp.Insights {
+		byKey[item.Key] = item
+	}
+	weekly, ok := byKey["forecast_seven_day"]
+	if !ok {
+		t.Fatalf("no weekly forecast row in %+v", resp.Insights)
+	}
+	if weekly.Severity != "warning" || weekly.Metric != "87% used" || !strings.Contains(weekly.Sublabel, "idle") {
+		t.Errorf("idle weekly at 87%% = %q %q %q; want a warning showing 87%% used and idle", weekly.Severity, weekly.Metric, weekly.Sublabel)
+	}
+	five := byKey["forecast_five_hour"]
+	if five.Metric != "Idle" || five.Severity != "info" {
+		t.Errorf("idle five-hour at 25%% = %q %q; want a quiet Idle row", five.Severity, five.Metric)
+	}
+}
+
+func TestWarnIdleNearLimit(t *testing.T) {
+	for _, tc := range []struct {
+		util         float64
+		sublabel     string
+		wantSeverity string
+		wantMetric   string
+		wantSublabel string
+	}{
+		{50, "resets in 2h", "positive", "Idle", "resets in 2h"},
+		{80, "resets in 2h", "warning", "80% used", "idle - resets in 2h"},
+		{97, "", "negative", "97% used", "idle"},
+	} {
+		item := insightItem{Severity: "positive", Metric: "Idle", Sublabel: tc.sublabel}
+		warnIdleNearLimit(&item, tc.util)
+		if item.Severity != tc.wantSeverity || item.Metric != tc.wantMetric || item.Sublabel != tc.wantSublabel {
+			t.Errorf("%.0f%%: got %q %q %q, want %q %q %q", tc.util, item.Severity, item.Metric, item.Sublabel,
+				tc.wantSeverity, tc.wantMetric, tc.wantSublabel)
+		}
+	}
+}
+
 func TestHandler_SettingsPage_NoAuth(t *testing.T) {
 	t.Parallel()
 	s, _ := store.New(":memory:")

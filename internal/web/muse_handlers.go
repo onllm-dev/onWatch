@@ -174,6 +174,7 @@ func buildMuseBurnRateInsight(quota api.MuseQuota, rate museQuotaRate) insightIt
 		item.Metric = "Idle"
 		item.Sublabel = sublabel
 		item.Desc = fmt.Sprintf("Currently at %.0f%%. No meaningful burn detected recently, so this quota looks stable through the rest of the cycle.", quota.Utilization)
+		warnIdleNearLimit(&item, quota.Utilization)
 		return item
 	}
 

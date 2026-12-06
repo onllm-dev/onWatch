@@ -4719,17 +4719,28 @@ body.accounts-overview-mode #sessions-section {
    most four across, so a short row leaves its unused tracks empty and a lone
    KPI stays tile-sized instead of stretching across the panel. */
 
-/* Insights read as one list of rows: icon, title, then the metric on the
-   right. The first three show; the rest sit behind a labelled disclosure. */
+/* Insights read as one list: rows split by hairlines, icon, title, then the
+   metric on the right. No box per row, so the list reads as one block rather
+   than a stack of spaced-out cards. The first three show; the rest sit behind
+   a labelled disclosure. */
 .insights-cards {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 0;
 }
 .insights-cards .insight-card {
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-3);
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--border-light);
 }
-.insights-cards .insight-card:hover { transform: none; }
+.insights-cards .insight-card:first-child { border-top: 0; }
+.insights-cards .insight-card:hover {
+  transform: none;
+  box-shadow: none;
+  background: var(--surface-card-alt);
+}
+.insights-cards .insight-card.expanded { background: var(--surface-card-alt); }
 .insights-cards .insight-card-header {
   flex-direction: row;
   align-items: center;
@@ -4763,9 +4774,16 @@ body.accounts-overview-mode #sessions-section {
   top: var(--space-3);
   margin-top: 0;
 }
+/* The hide button takes the chevron's place while it shows; the row itself
+   still expands on click. */
+.insights-cards .insight-card-chevron { transition: opacity var(--transition-fast); }
+.insights-cards .insight-card:hover .insight-card-chevron,
+.insights-cards .insight-card:focus-within .insight-card-chevron { opacity: 0; }
+.insights-cards .insight-card:focus-within > .insight-eye-btn { opacity: 0.6; }
 .insights-cards .insight-card[data-overflow="hidden"] { display: none; }
 .insights-more-btn {
   align-self: flex-start;
+  margin-top: var(--space-2);
   padding: var(--space-1) var(--space-3);
   min-height: 32px;
   font-size: var(--text-label);
@@ -4801,10 +4819,16 @@ body.accounts-overview-mode #sessions-section {
     align-items: stretch;
   }
   .overview-split > .chart-section { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; }
-  .overview-split > .chart-section .chart-container { flex: 1; min-height: 300px; }
+  /* The chart fills whatever height the row has. Its canvas is taken out of
+     flow so the row's height never depends on the chart: otherwise the canvas
+     keeps the height it grew to while the insights list was open, and the row
+     never shrinks back when the list closes. */
+  .overview-split > .chart-section .chart-container { flex: 1; min-height: 300px; height: auto; }
+  .overview-split > .chart-section .chart-container > canvas { position: absolute; inset: 0; }
   .overview-split > .insights-panel { grid-column: 2; grid-row: 1; }
+  /* KPI tiles share the panel width: two tiles split it, three fill it. */
   .overview-split .insights-stats {
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
     max-width: none;
   }
   .overview-split .insights-cards .insight-card-values {
@@ -4818,14 +4842,27 @@ body.accounts-overview-mode #sessions-section {
    and problems get a light tint. */
 .insights-cards .insight-card.severity-positive,
 .insights-cards .insight-card.severity-info {
-  background: var(--surface-card-alt);
+  background: transparent;
   border-color: var(--border-light);
 }
+.insights-cards .insight-card.severity-positive:hover,
+.insights-cards .insight-card.severity-info:hover,
+.insights-cards .insight-card.severity-positive.expanded,
+.insights-cards .insight-card.severity-info.expanded {
+  background: var(--surface-card-alt);
+}
+.insights-cards .insight-card.severity-warning,
+.insights-cards .insight-card.severity-negative {
+  border-color: var(--border-light);
+  border-radius: var(--radius-sm);
+}
 .insights-cards .insight-card.severity-warning {
-  background: color-mix(in srgb, var(--status-warning) 8%, var(--surface-card-alt));
+  background: color-mix(in srgb, var(--status-warning) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--status-warning);
 }
 .insights-cards .insight-card.severity-negative {
-  background: color-mix(in srgb, var(--status-danger) 8%, var(--surface-card-alt));
+  background: color-mix(in srgb, var(--status-danger) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--status-danger);
 }
 
 /* Navigation links are controls, not prose links. */

@@ -6982,6 +6982,28 @@ func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{
 }
 
 // anthropicUtilStatus returns a status string based on utilization percentage.
+// warnIdleNearLimit turns an "Idle" forecast row into a warning when the
+// quota is nearly used up (80%, the card's Danger line; 95% is negative).
+// Idle says nothing about what is left, so on its own it reads as all clear
+// next to a card that says Danger. The row shows the usage instead, and keeps
+// the reset time it had as "idle - <sublabel>".
+func warnIdleNearLimit(item *insightItem, utilization float64) {
+	if utilization < 80 {
+		return
+	}
+	item.Severity = "warning"
+	if utilization >= 95 {
+		item.Severity = "negative"
+	}
+	item.Metric = fmt.Sprintf("%.0f%% used", utilization)
+	if item.Sublabel != "" {
+		item.Sublabel = "idle - " + item.Sublabel
+	} else {
+		item.Sublabel = "idle"
+	}
+	item.Desc = fmt.Sprintf("No consumption detected recently, but %.0f%% is already used, so little is left until the reset.", utilization)
+}
+
 func anthropicUtilStatus(util float64) string {
 	switch {
 	case util >= 95:
@@ -7322,10 +7344,12 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 			item.Metric = "Idle"
 			if resetStr != "" {
 				item.Sublabel = fmt.Sprintf("resets in %s", resetStr)
-			} else {
-				item.Sublabel = "no activity"
 			}
 			item.Desc = fmt.Sprintf("No consumption detected recently. Currently at %.0f%%.", q.Utilization)
+			warnIdleNearLimit(&item, q.Utilization)
+			if item.Sublabel == "" {
+				item.Sublabel = "no activity"
+			}
 		} else if rate.ExhaustsFirst {
 			// Exhausts before reset - danger
 			item.Type = "recommendation"

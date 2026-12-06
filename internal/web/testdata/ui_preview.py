@@ -53,6 +53,24 @@ with sync_playwright() as p:
                 name = f"{provider}-{vp_name}-{theme}.png"
                 page.screenshot(path=os.path.join(out, name), full_page=True)
                 print("saved", name)
+            # The insights list opened, then closed again: the chart beside it
+            # must return to its height and the rows must keep their spacing.
+            if "anthropic" in pages:
+                page.goto(f"{base}/?provider=anthropic", wait_until="networkidle")
+                page.wait_for_timeout(1500)
+                more = page.locator(".insights-more-btn")
+                split = page.locator(".overview-split")
+                if more.count() and split.count():
+                    before = split.bounding_box()
+                    more.first.click()
+                    page.wait_for_timeout(1500)
+                    split.screenshot(path=os.path.join(out, f"insights-open-{vp_name}-{theme}.png"))
+                    opened = split.bounding_box()
+                    page.locator(".insights-more-btn").first.click()
+                    page.wait_for_timeout(1500)
+                    split.screenshot(path=os.path.join(out, f"insights-closed-{vp_name}-{theme}.png"))
+                    after = split.bounding_box()
+                    print("insights split height:", vp_name, theme, round(before["height"]), round(opened["height"]), round(after["height"]))
             # The Anthropic account picker, when there are two logins.
             if "anthropic" in pages:
                 page.goto(f"{base}/?provider=anthropic", wait_until="networkidle")
