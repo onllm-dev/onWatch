@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
@@ -71,7 +70,8 @@ func (s *Store) QueryLatestAnthropic() (*api.AnthropicSnapshot, error) {
 	var capturedAt string
 
 	err := s.db.QueryRow(
-		`SELECT id, captured_at, quota_count FROM anthropic_snapshots ORDER BY captured_at DESC LIMIT 1`,
+		`SELECT id, captured_at, quota_count FROM anthropic_snapshots
+		ORDER BY captured_at DESC, id DESC LIMIT 1`,
 	).Scan(&snapshot.ID, &capturedAt, new(int))
 
 	if err == sql.ErrNoRows {
@@ -116,7 +116,7 @@ func (s *Store) QueryLatestAnthropic() (*api.AnthropicSnapshot, error) {
 // QueryAnthropicRange returns Anthropic snapshots within a time range with optional limit.
 func (s *Store) QueryAnthropicRange(start, end time.Time, limit ...int) ([]*api.AnthropicSnapshot, error) {
 	query := `SELECT id, captured_at, quota_count FROM anthropic_snapshots
-		WHERE captured_at BETWEEN ? AND ? ORDER BY captured_at ASC`
+		WHERE captured_at BETWEEN ? AND ? ORDER BY captured_at ASC, id ASC`
 	args := []interface{}{start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
 	if len(limit) > 0 && limit[0] > 0 {
 		query = `SELECT id, captured_at, quota_count
@@ -124,10 +124,10 @@ func (s *Store) QueryAnthropicRange(start, end time.Time, limit ...int) ([]*api.
 				SELECT id, captured_at, quota_count
 				FROM anthropic_snapshots
 				WHERE captured_at BETWEEN ? AND ?
-				ORDER BY captured_at DESC
+				ORDER BY captured_at DESC, id DESC
 				LIMIT ?
 			) recent
-			ORDER BY captured_at ASC`
+			ORDER BY captured_at ASC, id ASC`
 		args = append(args, limit[0])
 	}
 
@@ -327,7 +327,8 @@ func (s *Store) QueryActiveAnthropicCycle(quotaName string) (*AnthropicResetCycl
 // QueryAnthropicCycleHistory returns completed cycles for an Anthropic quota with optional limit.
 func (s *Store) QueryAnthropicCycleHistory(quotaName string, limit ...int) ([]*AnthropicResetCycle, error) {
 	query := `SELECT id, quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta
-		FROM anthropic_reset_cycles WHERE quota_name = ? AND cycle_end IS NOT NULL ORDER BY cycle_start DESC`
+		FROM anthropic_reset_cycles WHERE quota_name = ? AND cycle_end IS NOT NULL
+		ORDER BY cycle_start DESC, id DESC`
 	args := []interface{}{quotaName}
 	if len(limit) > 0 && limit[0] > 0 {
 		query += ` LIMIT ?`
@@ -370,7 +371,7 @@ func (s *Store) QueryAnthropicCyclesSince(quotaName string, since time.Time) ([]
 	rows, err := s.db.Query(
 		`SELECT id, quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta
 		FROM anthropic_reset_cycles WHERE quota_name = ? AND cycle_end IS NOT NULL AND cycle_start >= ?
-		ORDER BY cycle_start DESC`,
+		ORDER BY cycle_start DESC, id DESC`,
 		quotaName, since.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -417,7 +418,7 @@ func (s *Store) QueryAnthropicUtilizationSeries(quotaName string, since time.Tim
 		FROM anthropic_quota_values qv
 		JOIN anthropic_snapshots s ON s.id = qv.snapshot_id
 		WHERE qv.quota_name = ? AND s.captured_at >= ?
-		ORDER BY s.captured_at ASC`,
+		ORDER BY s.captured_at ASC, s.id ASC`,
 		quotaName, since.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -524,7 +525,7 @@ func (s *Store) QueryAnthropicCycleOverview(groupBy string, limit int) ([]CycleO
 		err = s.db.QueryRow(
 			`SELECT id FROM anthropic_snapshots
 			WHERE captured_at >= ? AND captured_at < ?
-			ORDER BY captured_at ASC LIMIT 1`,
+			ORDER BY captured_at ASC, id ASC LIMIT 1`,
 			c.CycleStart.Format(time.RFC3339Nano),
 			endBoundary.Format(time.RFC3339Nano),
 		).Scan(&firstSnapshotID)
@@ -572,39 +573,59 @@ type AnthropicLatestQuota struct {
 	Source      string // "statusline" or "api"
 }
 
-// QueryAnthropicLatestPerQuota returns the most recent value for each distinct quota name.
-// Scans only the last 50 snapshots (bounded) and merges in Go - fast even on large DBs.
+// anthropicLatestPerQuotaLookback bounds the per-quota "latest" read. The
+// longest Anthropic window is 7 days (seven_day and its per-model scoped
+// variants), so a value older than that cannot still describe a live quota.
+// The extra day covers a daemon that was offline or skipped its hybrid API
+// polls, while still dropping a quota that disappeared after a plan change
+// instead of ghosting it forever.
+const anthropicLatestPerQuotaLookback = 8 * 24 * time.Hour
+
+// QueryAnthropicLatestPerQuota returns the most recent value for each distinct
+// quota name within the recency window.
+//
+// It deliberately does not bound by snapshot count. API-only quotas
+// (seven_day_sonnet, per-model scoped buckets, extra usage) arrive only on
+// hybrid API polls, so a long statusline-only stretch must not push their last
+// value out of the window. The window is time-based instead, and the
+// (captured_at, id) order makes the pick deterministic and index-friendly.
 func (s *Store) QueryAnthropicLatestPerQuota() ([]AnthropicLatestQuota, error) {
+	cutoff := time.Now().UTC().Add(-anthropicLatestPerQuotaLookback).Format(time.RFC3339Nano)
 	rows, err := s.db.Query(`
-		SELECT qv.quota_name, qv.utilization, qv.resets_at, s.captured_at, s.raw_json
-		FROM anthropic_quota_values qv
-		JOIN anthropic_snapshots s ON s.id = qv.snapshot_id
-		WHERE s.id >= (SELECT MAX(id) - 50 FROM anthropic_snapshots)
-		ORDER BY s.captured_at DESC`)
+		SELECT w.quota_name, w.utilization, w.resets_at, w.captured_at,
+			CASE WHEN s.raw_json LIKE '%"_source":"statusline"%' THEN 1 ELSE 0 END
+		FROM (
+			SELECT qv.quota_name, qv.utilization, qv.resets_at, qv.snapshot_id, s.captured_at,
+				ROW_NUMBER() OVER (
+					PARTITION BY qv.quota_name
+					ORDER BY s.captured_at DESC, s.id DESC
+				) AS rn
+			FROM anthropic_quota_values qv
+			JOIN anthropic_snapshots s ON s.id = qv.snapshot_id
+			WHERE s.captured_at >= ?
+		) w
+		JOIN anthropic_snapshots s ON s.id = w.snapshot_id
+		WHERE w.rn = 1
+		ORDER BY w.quota_name`, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query latest per-quota: %w", err)
 	}
 	defer rows.Close()
 
-	// Keep only the first (most recent) row per quota_name
-	seen := make(map[string]bool)
 	var results []AnthropicLatestQuota
 	for rows.Next() {
 		var name string
 		var utilization float64
 		var resetsAt sql.NullString
-		var capturedAt, rawJSON string
-		if err := rows.Scan(&name, &utilization, &resetsAt, &capturedAt, &rawJSON); err != nil {
+		var capturedAt string
+		var isStatusline int
+		if err := rows.Scan(&name, &utilization, &resetsAt, &capturedAt, &isStatusline); err != nil {
 			return nil, fmt.Errorf("failed to scan latest quota: %w", err)
 		}
 		// Hide historical rows for experimental/unknown quota keys (pre-whitelist data).
 		if !api.IsKnownAnthropicQuota(name) {
 			continue
 		}
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
 
 		q := AnthropicLatestQuota{
 			Name:        name,
@@ -615,7 +636,7 @@ func (s *Store) QueryAnthropicLatestPerQuota() ([]AnthropicLatestQuota, error) {
 			t, _ := time.Parse(time.RFC3339Nano, resetsAt.String)
 			q.ResetsAt = &t
 		}
-		if strings.Contains(rawJSON, `"_source":"statusline"`) {
+		if isStatusline == 1 {
 			q.Source = "statusline"
 		} else {
 			q.Source = "api"
