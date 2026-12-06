@@ -196,6 +196,94 @@ func TestConfigureSMTP_PeelsMixedLegacyAndCurrentLayers(t *testing.T) {
 	if got != "fake-mixed-pass" {
 		t.Fatalf("mailer password = %q, want fully peeled value", got)
 	}
+
+	// The heal must persist a single current-key layer, so the legacy key is
+	// not needed again.
+	raw, _ := s.GetSetting("smtp")
+	var healed smtpSettingsJSON
+	if err := json.Unmarshal([]byte(raw), &healed); err != nil {
+		t.Fatalf("unmarshal healed smtp: %v", err)
+	}
+	if healed.Password == nested {
+		t.Fatal("healed value was not persisted")
+	}
+	if p, err := Decrypt(healed.Password, key); err != nil || p != "fake-mixed-pass" {
+		t.Fatalf("stored password should be one current-key layer, got %q (err %v)", p, err)
+	}
+}
+
+// The stored-size cap refuses values over 1 MiB before any decryption work,
+// disables the mailer and leaves the stored value alone. A value exactly at
+// the cap is still processed.
+func TestConfigureSMTP_StoredPasswordSizeCap(t *testing.T) {
+	t.Parallel()
+	key, _ := GenerateEncryptionKey()
+
+	t.Run("over cap is refused", func(t *testing.T) {
+		t.Parallel()
+		s := newTestStore(t)
+		defer s.Close()
+		engine := newTestEngine(t, s)
+		engine.SetEncryptionKey(key)
+		oversized := strings.Repeat("A", maxStoredSMTPSecretLen+1)
+		storeNestedSMTPSettings(t, engine, "smtp.example.com", 587, oversized)
+		before, _ := s.GetSetting("smtp")
+
+		err := engine.ConfigureSMTP()
+		if err == nil || !strings.Contains(err.Error(), "re-enter") {
+			t.Fatalf("ConfigureSMTP() error = %v, want a re-enter error", err)
+		}
+		engine.mu.RLock()
+		mailer := engine.mailer
+		engine.mu.RUnlock()
+		if mailer != nil {
+			t.Fatal("mailer must be disabled for an oversized stored password")
+		}
+		if after, _ := s.GetSetting("smtp"); after != before {
+			t.Fatal("an oversized stored password must not be rewritten")
+		}
+	})
+
+	t.Run("at cap is processed", func(t *testing.T) {
+		t.Parallel()
+		s := newTestStore(t)
+		defer s.Close()
+		engine := newTestEngine(t, s)
+		engine.SetEncryptionKey(key)
+		storeNestedSMTPSettings(t, engine, "smtp.example.com", 587, strings.Repeat("A", maxStoredSMTPSecretLen))
+
+		if err := engine.ConfigureSMTP(); err != nil {
+			t.Fatalf("ConfigureSMTP() at the cap: %v", err)
+		}
+		engine.mu.RLock()
+		mailer := engine.mailer
+		engine.mu.RUnlock()
+		if mailer == nil {
+			t.Fatal("a value at the cap must still configure the mailer")
+		}
+	})
+}
+
+// The layer cap bounds the peel loop. Real values cannot reach 64 layers (each
+// layer grows the value by about 4/3, so the 1 MiB cap stops at about 30), so
+// the cap is exercised with a lower limit.
+func TestDecryptSMTPPassword_StopsAtLayerCap(t *testing.T) {
+	t.Parallel()
+	key, _ := GenerateEncryptionKey()
+	legacyKey, _ := GenerateEncryptionKey()
+	nested := nestSMTPPassword(t, nestSMTPPassword(t, "fake-capped", legacyKey, 2), key, 3)
+
+	value, layers, usedLegacy := decryptSMTPPasswordLayers(nested, key, legacyKey, 4)
+	if layers != 4 || !usedLegacy {
+		t.Fatalf("got %d layers (legacy %v), want 4 layers using the legacy key", layers, usedLegacy)
+	}
+	if p, err := Decrypt(value, legacyKey); err != nil || p != "fake-capped" {
+		t.Fatalf("the layer past the cap must be left intact, got %q (err %v)", p, err)
+	}
+
+	if p, n, _ := DecryptSMTPPassword(nested, key, legacyKey); p != "fake-capped" || n != 5 {
+		t.Fatalf("default cap: got (%q, %d), want all 5 layers peeled", p, n)
+	}
 }
 
 // TestConfigureSMTP_HealDoesNotOverwriteConcurrentChange covers the self-heal

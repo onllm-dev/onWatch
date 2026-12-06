@@ -251,9 +251,15 @@ const (
 // zero layers (a plaintext password). GCM authentication means a real
 // password never decrypts by accident.
 func DecryptSMTPPassword(value, key, legacyKey string) (string, int, bool) {
+	return decryptSMTPPasswordLayers(value, key, legacyKey, maxSMTPPasswordLayers)
+}
+
+// decryptSMTPPasswordLayers is DecryptSMTPPassword with the layer limit as a
+// parameter, so tests can exercise the cap.
+func decryptSMTPPasswordLayers(value, key, legacyKey string, maxLayers int) (string, int, bool) {
 	layers := 0
 	usedLegacy := false
-	for layers < maxSMTPPasswordLayers && len(value) > 24 {
+	for layers < maxLayers && len(value) > 24 {
 		decrypted, err := Decrypt(value, key)
 		if err != nil {
 			if legacyKey == "" || legacyKey == key {

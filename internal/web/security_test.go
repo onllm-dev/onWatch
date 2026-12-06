@@ -394,7 +394,11 @@ func TestGetClientIP_IgnoresForwardedFromUntrustedPeer(t *testing.T) {
 	}
 }
 
-func TestGetClientIP_RemoteClientBehindLoopbackProxyIsNotLoopback(t *testing.T) {
+// A same-host proxy is trusted without configuration, so the login limiter
+// keys on the forwarded client rather than on the proxy's loopback address.
+// The tray's loopback trust is a separate check (isLoopbackRequest), covered
+// in menubar_loopback_test.go.
+func TestGetClientIP_LoopbackProxyResolvesToForwardedClient(t *testing.T) {
 	setTrustedProxyNetworksForTest(t, "")
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -403,9 +407,6 @@ func TestGetClientIP_RemoteClientBehindLoopbackProxyIsNotLoopback(t *testing.T) 
 
 	if got := getClientIP(req); got != "203.0.113.9" {
 		t.Errorf("expected forwarded remote client, got %q", got)
-	}
-	if got := getClientIP(req); got == "127.0.0.1" {
-		t.Error("remote client behind a loopback proxy must never be treated as loopback")
 	}
 }
 
