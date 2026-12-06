@@ -1331,6 +1331,7 @@ func run() error {
 	}
 
 	var anthropicAg *agent.AnthropicAgent
+	var anthropicLogins *agent.AnthropicAccountPoller
 	if anthropicClient != nil {
 		// Load provider settings from DB (overrides .env)
 		if db != nil {
@@ -1376,7 +1377,21 @@ func run() error {
 			anthropicAg.EnableStatuslineBridge()
 			// Every Claude login's sessions write the statusline; keep each
 			// login's samples on its own account (read-only for non-default).
-			anthropicAg.SetAccountRouter(agent.NewAnthropicAccountRouter(db, logger))
+			anthropicRouter := agent.NewAnthropicAccountRouter(db, logger)
+			anthropicAg.SetAccountRouter(anthropicRouter)
+			// Quotas only the usage API reports (Weekly Fable on Max) need
+			// API polls for those logins too. Their tokens are only read,
+			// never refreshed or written; "statusline" mode makes no API
+			// calls at all, so this runs in "auto" only.
+			if anthropicSource == "auto" {
+				loginClient := api.NewAnthropicClient("", logger)
+				anthropicLogins = agent.NewAnthropicAccountPoller(anthropicRouter, logger,
+					api.ReadAnthropicConfigDirCredentials,
+					func(ctx context.Context, token string) (*api.AnthropicQuotaResponse, error) {
+						loginClient.SetToken(token)
+						return loginClient.FetchQuotas(ctx)
+					})
+			}
 			// In "statusline" mode, disable hybrid API polling since no API
 			// credentials are configured. Hybrid only works in "auto" mode.
 			// SetAPIPollingDisabled(true) also blocks the stale-statusline
@@ -1652,6 +1667,9 @@ func run() error {
 	if anthropicAg != nil {
 		anthropicAg.SetNotifier(notifier)
 	}
+	if anthropicLogins != nil {
+		anthropicLogins.SetNotifier(notifier)
+	}
 	if copilotAg != nil {
 		copilotAg.SetNotifier(notifier)
 	}
@@ -1723,6 +1741,9 @@ func run() error {
 	}
 	if anthropicAg != nil {
 		anthropicAg.SetPollingCheck(func() bool { return isPollingEnabled("anthropic") })
+		if anthropicLogins != nil {
+			anthropicLogins.SetPollingCheck(func() bool { return isPollingEnabled("anthropic") })
+		}
 		// Auto quota-starter (Beta, issue #162): read fresh from provider_settings
 		// each poll so the dashboard toggle needs no restart; falls back to
 		// ANTHROPIC_AUTO_START_5H.
@@ -2041,7 +2062,11 @@ func run() error {
 		agentMgr.RegisterFactory("zai", func() (agent.AgentRunner, error) { return zaiAg, nil })
 	}
 	if anthropicAg != nil {
-		agentMgr.RegisterFactory("anthropic", func() (agent.AgentRunner, error) { return anthropicAg, nil })
+		var anthropicRunner agent.AgentRunner = anthropicAg
+		if anthropicLogins != nil {
+			anthropicRunner = &agent.AnthropicRunner{Agent: anthropicAg, Logins: anthropicLogins}
+		}
+		agentMgr.RegisterFactory("anthropic", func() (agent.AgentRunner, error) { return anthropicRunner, nil })
 	}
 	if copilotAg != nil {
 		agentMgr.RegisterFactory("copilot", func() (agent.AgentRunner, error) { return copilotAg, nil })

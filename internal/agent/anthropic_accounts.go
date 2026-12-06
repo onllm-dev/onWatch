@@ -46,6 +46,7 @@ type AnthropicAccountRouter struct {
 
 	mu            sync.Mutex
 	identities    map[string]*claudeIdentityCache // config dir -> identity
+	remembered    map[string]bool                 // non-default dirs saved to the store
 	defaultSynced claudeIdentity                  // default identity last written to the store
 	trackers      map[int64]*tracker.AnthropicTracker
 	lastMtime     map[int64]time.Time
@@ -84,6 +85,7 @@ func NewAnthropicAccountRouter(st *store.Store, logger *slog.Logger) *AnthropicA
 		logger:     logger,
 		homeDir:    home,
 		identities: map[string]*claudeIdentityCache{},
+		remembered: map[string]bool{},
 		trackers:   map[int64]*tracker.AnthropicTracker{},
 		lastMtime:  map[int64]time.Time{},
 		reorder:    statuslineStalenessDefault,
@@ -297,6 +299,23 @@ func (r *AnthropicAccountRouter) Resolve(transcriptPath string) (int64, bool, er
 		// A removed profile dir or a path outside any config dir.
 		return 0, false, errUnattributable
 	}
+	return r.resolveDirLocked(dir, def, defKnown, defaultID)
+}
+
+// ResolveDir returns the account signed in to a config dir right now, as
+// Resolve would for a sample from a session in that dir.
+func (r *AnthropicAccountRouter) ResolveDir(dir string) (int64, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defaultID := r.store.AnthropicDefaultAccountID()
+	if r.defaultDir == "" {
+		return defaultID, true, nil
+	}
+	def, defKnown := r.identity(r.defaultDir)
+	return r.resolveDirLocked(canonicalDir(dir), def, defKnown, defaultID)
+}
+
+func (r *AnthropicAccountRouter) resolveDirLocked(dir string, def claudeIdentity, defKnown bool, defaultID int64) (int64, bool, error) {
 	if dir == r.defaultDir {
 		return defaultID, true, nil
 	}
@@ -312,7 +331,55 @@ func (r *AnthropicAccountRouter) Resolve(transcriptPath string) (int64, bool, er
 	if err != nil {
 		return 0, false, err
 	}
+	if !r.remembered[dir] {
+		if err := r.store.RememberAnthropicConfigDir(dir); err != nil {
+			r.logger.Warn("Failed to remember a Claude config dir", "error", err)
+		} else {
+			r.remembered[dir] = true
+		}
+	}
 	return accountID, accountID == defaultID, nil
+}
+
+// DirLabel is the display label of the login signed in to dir ("" when its
+// identity cannot be read). It is a name and plan, never an email or path.
+func (r *AnthropicAccountRouter) DirLabel(dir string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.identity(canonicalDir(dir))
+	if !ok {
+		return ""
+	}
+	return id.Label
+}
+
+// ConfigDirs lists the config dirs other than ~/.claude that hold a Claude
+// login onWatch has seen, and that still exist.
+func (r *AnthropicAccountRouter) ConfigDirs() []string {
+	stored, err := r.store.AnthropicConfigDirs()
+	if err != nil {
+		r.logger.Warn("Failed to read remembered Claude config dirs", "error", err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := map[string]bool{}
+	var dirs []string
+	add := func(dir string) {
+		if dir == "" || dir == r.defaultDir || seen[dir] {
+			return
+		}
+		seen[dir] = true
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, d := range stored {
+		add(d)
+	}
+	for d := range r.remembered {
+		add(d)
+	}
+	return dirs
 }
 
 // Record stores a statusline sample for a non-default account and feeds its
@@ -327,10 +394,29 @@ func (r *AnthropicAccountRouter) Record(snapshot *api.AnthropicSnapshot, rawMtim
 	if last, ok := r.lastMtime[snapshot.AccountID]; ok && !rawMtime.IsZero() && rawMtime.Equal(last) {
 		return false, nil
 	}
-	if _, err := r.store.InsertAnthropicSnapshot(snapshot); err != nil {
+	if err := r.storeLocked(snapshot); err != nil {
 		return false, err
 	}
 	r.lastMtime[snapshot.AccountID] = rawMtime
+	return true, nil
+}
+
+// RecordAPI stores a usage-API snapshot for a non-default account and feeds
+// the same tracker its statusline samples use, so one account never has two
+// trackers opening and closing its cycles.
+func (r *AnthropicAccountRouter) RecordAPI(snapshot *api.AnthropicSnapshot) error {
+	if snapshot.AccountID <= 0 {
+		return fmt.Errorf("anthropic account router: snapshot without an account")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.storeLocked(snapshot)
+}
+
+func (r *AnthropicAccountRouter) storeLocked(snapshot *api.AnthropicSnapshot) error {
+	if _, err := r.store.InsertAnthropicSnapshot(snapshot); err != nil {
+		return err
+	}
 	tr := r.trackers[snapshot.AccountID]
 	if tr == nil {
 		tr = tracker.NewAnthropicTrackerForAccount(r.store, r.logger, snapshot.AccountID)
@@ -340,7 +426,7 @@ func (r *AnthropicAccountRouter) Record(snapshot *api.AnthropicSnapshot, rawMtim
 	if err := tr.Process(snapshot); err != nil {
 		r.logger.Error("Anthropic tracker processing failed", "account", snapshot.AccountID, "error", err)
 	}
-	return true, nil
+	return nil
 }
 
 // SetReorderWindow matches the trackers' reorder window to the agent's

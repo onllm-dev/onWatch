@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// readConfigDirKeychain has no Windows counterpart: Claude Code keeps every
+// login in its config dir's .credentials.json there.
+func readConfigDirKeychain(string) ([]byte, error) {
+	return nil, ErrAnthropicConfigDirNoCredentials
+}
+
 // anthropicCredentialsFilePath returns %USERPROFILE%\.claude\.credentials.json,
 // the only place Claude Code keeps its OAuth tokens on Windows. In test mode
 // it refuses the real account profile (see anthropicHomeBlocked).

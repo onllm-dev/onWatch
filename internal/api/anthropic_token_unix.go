@@ -72,6 +72,19 @@ var credentialCommand = func(name, stdin string, args ...string) ([]byte, error)
 	return cmd.Output()
 }
 
+// readConfigDirKeychain reads one Keychain item's password (macOS only). It
+// is a read: `security find-generic-password` never changes the item.
+func readConfigDirKeychain(service string) ([]byte, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, ErrAnthropicConfigDirNoCredentials
+	}
+	u, err := user.Current()
+	if err != nil || u.Username == "" {
+		return nil, ErrAnthropicConfigDirNoCredentials
+	}
+	return credentialCommand("security", "", "find-generic-password", "-s", service, "-a", u.Username, "-w")
+}
+
 // getCredentialsFilePath returns the path to the Claude credentials file.
 // It returns "" in test mode when the path would be the real account's file.
 func getCredentialsFilePath() string {
