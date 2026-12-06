@@ -319,6 +319,30 @@ describe('charts', () => {
   });
 });
 
+describe('settings', () => {
+  it('lists only the Codex profiles that still exist', async () => {
+    document.body.innerHTML = '<div id="provider-settings-modal" hidden><h2 id="provider-settings-title"></h2><div id="provider-settings-body"></div></div>';
+    vi.stubGlobal('fetch', vi.fn(async (url) => ({
+      ok: true,
+      json: async () => (String(url).includes('/api/codex/profiles')
+        ? { profiles: [{ id: 1, name: 'personal' }, { id: 2, name: 'work', deletedAt: AT }] }
+        : {}),
+    })));
+    await openProviderSettingsModal('codex');
+    const list = document.getElementById('codex-profiles-list');
+    expect(list.textContent).toContain('personal');
+    expect(list.textContent).not.toContain('work');
+    expect([...list.querySelectorAll('[data-action="delete"]')].map((b) => b.dataset.name)).toEqual(['personal']);
+  });
+
+  it('keeps the active settings tab highlighted while hovered in dark mode', () => {
+    const css = readFileSync(resolve(process.cwd(), '../static/style.css'), 'utf8');
+    // [data-theme="dark"] .settings-tab:hover outranks .settings-tab.active, so
+    // the active tab needs its own dark hover rule.
+    expect(css).toMatch(/\[data-theme="dark"\] \.settings-tab\.active:hover\s*\{\s*background: var\(--surface-card\);/);
+  });
+});
+
 describe('copy', () => {
   it('capitalizes the Grok and Kimi card label like the other providers', () => {
     for (const [provider, render] of [['grok', renderGrokQuotaCards], ['kimi', renderKimiQuotaCards]]) {

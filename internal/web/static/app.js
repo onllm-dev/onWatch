@@ -11274,23 +11274,20 @@
         const res = await authFetch(`${API_BASE}/api/codex/profiles`);
         if (res.ok) {
           const data = await res.json();
-          const profiles = Array.isArray(data.profiles) ? data.profiles : [];
+          const profiles = (Array.isArray(data.profiles) ? data.profiles : []).filter((profile) => !profile.deletedAt);
           if (profiles.length === 0) {
             profilesList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px;margin:0">No profiles saved. Save your first profile using the CLI: <code>onwatch codex profile save &lt;name&gt;</code></p>';
           } else {
             let html = "";
             profiles.forEach((profile) => {
-              const isDeleted = !!profile.deletedAt;
               html += `<div class="codex-profile-item" style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border-light)">`;
               html += `<div>`;
               html += `<div style="font-weight:500">${escapeHtml(profile.name)}</div>`;
-              html += `<div style="font-size:12px;color:var(--text-secondary)">${isDeleted ? "Deleted" : "Active"}</div>`;
+              html += `<div style="font-size:12px;color:var(--text-secondary)">Active</div>`;
               html += `</div>`;
               html += `<div style="display:flex;gap:8px">`;
-              if (!isDeleted) {
-                html += `<button class="codex-profile-action-btn" data-action="refresh" data-name="${escapeHtml(profile.name)}" title="Refresh from current auth.json" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Refresh</button>`;
-              }
-              html += `<button class="codex-profile-action-btn" data-action="delete" data-name="${escapeHtml(profile.name)}" title="Delete profile" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:${isDeleted ? "var(--text-disabled)" : "var(--md-error,#b3261e)"}">Delete</button>`;
+              html += `<button class="codex-profile-action-btn" data-action="refresh" data-name="${escapeHtml(profile.name)}" title="Refresh from current auth.json" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Refresh</button>`;
+              html += `<button class="codex-profile-action-btn" data-action="delete" data-name="${escapeHtml(profile.name)}" title="Delete profile" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
               html += `</div></div>`;
             });
             profilesList.innerHTML = html;
