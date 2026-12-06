@@ -3199,8 +3199,8 @@ func TestHandler_Login_GET_RendersForm(t *testing.T) {
 	}
 
 	body := rr.Body.String()
-	if !strings.Contains(body, "/static/app.js?v=2.11.0") {
-		t.Fatalf("expected login page to include versioned app.js URL, body=%s", body)
+	if !strings.Contains(body, "/static/app.js?v="+staticAssetVersions["app.js"]) {
+		t.Fatalf("expected login page to include the content-hashed app.js URL, body=%s", body)
 	}
 	if !regexp.MustCompile(`/static/app\.js\?v=[^"\s]+`).MatchString(body) {
 		t.Fatalf("expected login page to include non-empty app.js version token, body=%s", body)
@@ -5413,7 +5413,7 @@ func TestHandler_Dashboard_WithProviderParam(t *testing.T) {
 	}
 }
 
-func TestHandler_Dashboard_AppJSVersionedURL_Rendered(t *testing.T) {
+func TestHandler_Dashboard_AssetURLsCarryContentHash(t *testing.T) {
 	t.Parallel()
 	cfg := createTestConfigWithAll()
 	h := NewHandler(nil, nil, nil, nil, cfg)
@@ -5427,13 +5427,17 @@ func TestHandler_Dashboard_AppJSVersionedURL_Rendered(t *testing.T) {
 		t.Fatalf("expected status 200, got %d", rr.Code)
 	}
 
+	// The token is a content hash, not the release version: a rebuild of the
+	// same version must still bust the immutable cache of style.css.
 	body := rr.Body.String()
-	if !strings.Contains(body, "/static/app.js?v=2.11.0") {
-		t.Fatalf("expected versioned app.js URL, body=%s", body)
+	for _, asset := range []string{"app.js", "style.css", "theme-init.js"} {
+		want := "/static/" + asset + "?v=" + staticAssetVersions[asset]
+		if len(staticAssetVersions[asset]) != 16 || !strings.Contains(body, want) {
+			t.Fatalf("expected %s, body=%s", want, body)
+		}
 	}
-
-	if strings.Contains(body, "/static/app.js?v=") && !strings.Contains(body, "/static/app.js?v=2.11.0") {
-		t.Fatalf("expected app.js version token to match 2.11.0, body=%s", body)
+	if strings.Contains(body, "?v=2.11.0") {
+		t.Fatalf("asset URLs must not carry the release version, body=%s", body)
 	}
 }
 

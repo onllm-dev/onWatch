@@ -8,11 +8,11 @@
     <link rel="manifest" href="{{.BasePath}}/manifest.json">
     <meta name="theme-color" content="#0D9488">
     <meta name="base-path" content="{{.BasePath}}">
-    <link rel="preload" href="{{.BasePath}}/static/style.css?v={{.Version}}" as="style">
-    <link rel="preload" href="{{.BasePath}}/static/app.js?v={{.Version}}" as="script">
-    <link rel="stylesheet" href="{{.BasePath}}/static/style.css?v={{.Version}}">
+    <link rel="preload" href="{{.BasePath}}/static/style.css?v={{assetVersion "style.css"}}" as="style">
+    <link rel="preload" href="{{.BasePath}}/static/app.js?v={{assetVersion "app.js"}}" as="script">
+    <link rel="stylesheet" href="{{.BasePath}}/static/style.css?v={{assetVersion "style.css"}}">
     <link rel="stylesheet" href="{{.BasePath}}/static/mistral-recovery.css?v={{mistralRecoveryVersion}}">
-    <script src="{{.BasePath}}/static/theme-init.js?v={{.Version}}"></script>
+    <script src="{{.BasePath}}/static/theme-init.js?v={{assetVersion "theme-init.js"}}"></script>
 </head>
 <body>
     {{if ne .Title "Login"}}<a href="#main-content" class="skip-link">Skip to dashboard</a>{{end}}
@@ -21,6 +21,6 @@
     <script src="{{.BasePath}}/static/lib/chartjs-adapter-date-fns-3.0.0.bundle.min.js" defer></script>{{end}}
     <script src="{{.BasePath}}/static/mistral-recovery.js?v={{mistralRecoveryVersion}}" defer></script>
     <script src="{{.BasePath}}/static/peak-hours.js?v={{peakHoursVersion}}" defer></script>
-    <script src="{{.BasePath}}/static/app.js?v={{.Version}}" defer></script>
+    <script src="{{.BasePath}}/static/app.js?v={{assetVersion "app.js"}}" defer></script>
 </body>
 </html>
