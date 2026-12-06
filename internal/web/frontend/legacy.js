@@ -6673,12 +6673,49 @@ function buildInsightCardsHTML(insights) {
   }).join('');
 }
 
+// Insight lists show the first INSIGHT_LIST_VISIBLE rows and put the rest
+// behind a labelled disclosure. An opened list stays open across the
+// auto-refresh re-render; listKey names the list (provider, account box).
+const INSIGHT_LIST_VISIBLE = 3;
+const expandedInsightLists = new Set();
+
+function applyInsightDisclosure(list, listKey) {
+  list.querySelector(':scope > .insights-more-btn')?.remove();
+  const cards = [...list.querySelectorAll(':scope > .insight-card')];
+  const extra = cards.length - INSIGHT_LIST_VISIBLE;
+  if (extra <= 0) return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'insights-more-btn';
+  const apply = (open) => {
+    cards.slice(INSIGHT_LIST_VISIBLE).forEach(card => {
+      if (open) card.removeAttribute('data-overflow');
+      else card.setAttribute('data-overflow', 'hidden');
+    });
+    btn.setAttribute('aria-expanded', String(open));
+    btn.textContent = open ? 'Show fewer' : `Show ${extra} more`;
+  };
+  btn.addEventListener('click', () => {
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    if (open) expandedInsightLists.add(listKey);
+    else expandedInsightLists.delete(listKey);
+    apply(open);
+  });
+  apply(expandedInsightLists.has(listKey));
+  list.appendChild(btn);
+}
+
+function insightListKey(provider) {
+  return provider === 'codex' ? `codex:${State.codexAccount || ''}` : provider;
+}
+
 function renderInsightCards(container, insights) {
   if (insights.length > 0) {
     container.innerHTML = buildInsightCardsHTML(insights);
     container.querySelectorAll('.insight-card').forEach(card => {
       attachInsightCardEvents(card, container);
     });
+    applyInsightDisclosure(container, insightListKey(getCurrentProvider()));
     container.querySelectorAll('.insight-eye-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();

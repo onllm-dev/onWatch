@@ -1468,7 +1468,8 @@ button, input, select { font-family: inherit; }
 
 .insights-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 232px), 1fr));
+  max-width: calc(4 * 280px + 3 * var(--layout-gap-sm));
   gap: var(--layout-gap-sm);
   margin-bottom: 14px;
 }
@@ -2569,7 +2570,7 @@ button, input, select { font-family: inherit; }
   .table-controls { flex-wrap: wrap; }
   .both-view { grid-template-columns: 1fr; }
   .chart-container.both-charts { grid-template-columns: 1fr; }
-  .insights-stats { grid-template-columns: repeat(2, 1fr); }
+  .insights-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 768px) {
@@ -2597,7 +2598,6 @@ button, input, select { font-family: inherit; }
   .cycles-filters-inline .filter-pills { flex: 1; }
   .filter-pill { flex: 1; text-align: center; padding: 5px 6px; font-size: var(--text-caption); }
   .insights-stats { grid-template-columns: repeat(2, 1fr); }
-  .insights-cards { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .api-integrations-insights-panels { grid-template-columns: 1fr; }
   .welcome-title { font-size: var(--text-section); }
   .both-view { grid-template-columns: 1fr; gap: 16px; }
@@ -4630,3 +4630,73 @@ body.accounts-overview-mode #sessions-section {
 /* Numbers line up in KPIs and tables. */
 .usage-percent, .insight-stat-value, .insight-card-metric, .modal-kpi-value,
 .modal-stat-value, .aoq-pct, table td { font-variant-numeric: tabular-nums; }
+
+/* ═══════════════════════════════════════════
+   Layout A: bounded KPI tiles + flat insight list
+   ═══════════════════════════════════════════
+   KPI tiles (.insights-stats, section 9) use equal auto-filled tracks, at
+   most four across, so a short row leaves its unused tracks empty and a lone
+   KPI stays tile-sized instead of stretching across the panel. */
+
+/* Insights read as one list of rows: icon, title, then the metric on the
+   right. The first three show; the rest sit behind a labelled disclosure. */
+.insights-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.insights-cards .insight-card {
+  padding: var(--space-3) var(--space-4);
+}
+.insights-cards .insight-card:hover { transform: none; }
+.insights-cards .insight-card-header {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: var(--space-3);
+  /* Room for the hide button at the right edge. */
+  padding: 0 var(--space-8) 0 0;
+}
+.insights-cards .insight-card-icon { margin: 0; }
+.insights-cards .insight-card-title {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: var(--text-label);
+  color: var(--text-primary);
+}
+.insights-cards .insight-card-values {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 0;
+}
+.insights-cards .insight-card-metric,
+.insights-cards .insight-card-sublabel { text-align: right; }
+.insights-cards .insight-card > .insight-eye-btn {
+  top: 50%;
+  margin-top: -11px;
+}
+.insights-cards .insight-card.expanded > .insight-eye-btn {
+  top: var(--space-3);
+  margin-top: 0;
+}
+.insights-cards .insight-card[data-overflow="hidden"] { display: none; }
+.insights-more-btn {
+  align-self: flex-start;
+  padding: var(--space-1) var(--space-3);
+  min-height: 32px;
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--accent-teal-ink);
+  background: transparent;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  cursor: pointer;
+}
+.insights-more-btn:hover { background: var(--accent-teal-muted); }
+.insights-more-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+@media (max-width: 480px) {
+  .insights-cards .insight-card-values { flex-direction: column; align-items: flex-end; gap: 0; }
+}

@@ -203,6 +203,50 @@ describe('insight cards', () => {
     card.querySelector('.insight-eye-btn').click();
     expect(card.classList.contains('expanded')).toBe(false);
   });
+
+  const many = (n) => Array.from({ length: n }, (_, i) => ({
+    title: `Insight ${i + 1}`, metric: `${i}%`, description: 'd', key: `k${i}`, severity: 'info',
+  }));
+  const visible = (el) => [...el.querySelectorAll('.insight-card')].filter(c => c.getAttribute('data-overflow') !== 'hidden');
+
+  it('shows three insights and puts the rest behind a labelled disclosure', () => {
+    const el = container('insights-cards');
+    renderInsightCards(el, many(5));
+    if (el.querySelector('.insights-more-btn').getAttribute('aria-expanded') === 'true') {
+      el.querySelector('.insights-more-btn').click();
+    }
+    expect(visible(el)).toHaveLength(3);
+    const more = el.querySelector('.insights-more-btn');
+    expect(more.textContent).toBe('Show 2 more');
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+
+    more.click();
+    expect(visible(el)).toHaveLength(5);
+    expect(more.textContent).toBe('Show fewer');
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps an opened list open when the poll re-renders it', () => {
+    const el = container('insights-cards');
+    renderInsightCards(el, many(4));
+    const more = el.querySelector('.insights-more-btn');
+    // The open state is remembered per list, so start from closed.
+    if (more.getAttribute('aria-expanded') === 'true') more.click();
+    more.click();
+    renderInsightCards(el, many(4));
+    expect(visible(el)).toHaveLength(4);
+    expect(el.querySelectorAll('.insights-more-btn')).toHaveLength(1);
+    el.querySelector('.insights-more-btn').click();
+    renderInsightCards(el, many(4));
+    expect(visible(el)).toHaveLength(3);
+  });
+
+  it('adds no disclosure for three or fewer insights', () => {
+    const el = container('insights-cards');
+    renderInsightCards(el, many(3));
+    expect(el.querySelector('.insights-more-btn')).toBeNull();
+    expect(visible(el)).toHaveLength(3);
+  });
 });
 
 describe('MiniMax logging history', () => {
