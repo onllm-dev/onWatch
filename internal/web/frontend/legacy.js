@@ -11210,10 +11210,14 @@ function setupProviderSelector() {
   });
   // The active tab is server-rendered on load; make sure it is visible even when
   // a long provider list pushes it off the scrollable row. Web fonts change the
-  // tab widths, so do it again once they are in.
+  // tab widths, so do it again once they are in, unless the user has scrolled
+  // the row since.
   scrollActiveProviderTabIntoView(tabs);
   if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(() => scrollActiveProviderTabIntoView(tabs)).catch(() => {});
+    const loadScrollLeft = tabs.scrollLeft;
+    document.fonts.ready.then(() => {
+      if (tabs.scrollLeft === loadScrollLeft) scrollActiveProviderTabIntoView(tabs);
+    }).catch(() => {});
   }
   // Keep the edge fades in step with scrolling and with the row's width.
   const refreshOverflow = () => updateProviderTabOverflow(tabs);

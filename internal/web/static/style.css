@@ -341,7 +341,9 @@ button, input, select { font-family: inherit; }
   overflow-x: auto;
   scrollbar-width: thin;
   /* Edge fades are toggled from JS by updateProviderTabOverflow() so a row that
-     fits shows no affordance and a scrollable row hints at the hidden tabs. */
+     fits shows no affordance and a scrollable row hints at the hidden tabs.
+     The padding keeps a tab scrolled into view clear of the 24px fade. */
+  scroll-padding-inline: 24px;
 }
 .provider-tabs.can-scroll-left {
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);

@@ -9585,7 +9585,10 @@
     });
     scrollActiveProviderTabIntoView(tabs);
     if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => scrollActiveProviderTabIntoView(tabs)).catch(() => {
+      const loadScrollLeft = tabs.scrollLeft;
+      document.fonts.ready.then(() => {
+        if (tabs.scrollLeft === loadScrollLeft) scrollActiveProviderTabIntoView(tabs);
+      }).catch(() => {
       });
     }
     const refreshOverflow = () => updateProviderTabOverflow(tabs);
