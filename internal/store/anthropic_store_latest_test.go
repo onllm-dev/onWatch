@@ -135,6 +135,38 @@ func TestAnthropicStore_QueryAnthropicRange_EqualCapturedAtOrderedByID(t *testin
 	}
 }
 
+// A peak reached more than once in a cycle must resolve deterministically to
+// the first time it was reached (same convention as the Alibaba overview).
+func TestAnthropicStore_CycleOverview_EqualPeakUsesEarliestSnapshot(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.Close()
+
+	start := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	resets := start.Add(5 * time.Hour)
+	if _, err := s.CreateAnthropicCycle("five_hour", start, &resets); err != nil {
+		t.Fatalf("CreateAnthropicCycle: %v", err)
+	}
+	firstPeak := start.Add(20 * time.Minute)
+	// Insert the later equal peak first, so id order and time order disagree.
+	insertAnthropicSnapshotAt(t, s, start.Add(40*time.Minute), `{}`, map[string]float64{"five_hour": 90})
+	insertAnthropicSnapshotAt(t, s, start.Add(10*time.Minute), `{}`, map[string]float64{"five_hour": 50})
+	insertAnthropicSnapshotAt(t, s, firstPeak, `{}`, map[string]float64{"five_hour": 90})
+
+	rows, err := s.QueryAnthropicCycleOverview("five_hour", 10)
+	if err != nil {
+		t.Fatalf("QueryAnthropicCycleOverview: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1", len(rows))
+	}
+	if !rows[0].PeakTime.Equal(firstPeak) {
+		t.Fatalf("PeakTime = %v, want the first time the peak was reached %v", rows[0].PeakTime, firstPeak)
+	}
+}
+
 // Equal cycle_start values must be ordered by id descending (newest first).
 func TestAnthropicStore_CycleHistory_EqualStartOrderedByIDDesc(t *testing.T) {
 	s, err := New(":memory:")

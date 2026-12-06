@@ -501,7 +501,7 @@ func (s *Store) QueryAnthropicCycleOverview(groupBy string, limit int) ([]CycleO
 			`SELECT s.id, s.captured_at FROM anthropic_snapshots s
 			JOIN anthropic_quota_values qv ON qv.snapshot_id = s.id
 			WHERE qv.quota_name = ? AND s.captured_at >= ? AND s.captured_at < ?
-			ORDER BY qv.utilization DESC LIMIT 1`,
+			ORDER BY qv.utilization DESC, s.captured_at ASC, s.id ASC LIMIT 1`,
 			groupBy,
 			c.CycleStart.Format(time.RFC3339Nano),
 			endBoundary.Format(time.RFC3339Nano),
