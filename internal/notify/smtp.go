@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// maxSMTPCredentialBytes bounds the size of the AUTH PLAIN initial response.
+// The SMTP command line is limited (512 bytes in RFC 5321) and oversized lines
+// are rejected by servers, for example "500 5.5.2 Line too long". A stored
+// password far beyond any real credential indicates a corrupt value.
+const maxSMTPCredentialBytes = 2048
+
 // SMTPConfig holds SMTP connection settings.
 type SMTPConfig struct {
 	Host     string   // SMTP server hostname
@@ -41,6 +47,9 @@ func NewSMTPMailer(cfg SMTPConfig, logger *slog.Logger) *SMTPMailer {
 
 // Send sends an email with the given subject and plaintext body.
 func (m *SMTPMailer) Send(subject, body string) error {
+	if err := m.validateEnvelope(); err != nil {
+		return err
+	}
 	msg := m.buildMessage(subject, body)
 
 	client, encrypted, err := m.connect()
@@ -97,6 +106,9 @@ func (m *SMTPMailer) TestConnection() error {
 // Unlike TestConnectionDiag + Send, this uses a single SMTP connection.
 func (m *SMTPMailer) SendWithDiag(subject, body string) TestConnectionResult {
 	var diag strings.Builder
+	if err := m.validateEnvelope(); err != nil {
+		return TestConnectionResult{Diagnostics: diag.String(), Error: err}
+	}
 	protocol := normalizedSMTPProtocol(m.config.Protocol)
 	diag.WriteString(fmt.Sprintf("Host: %s:%d\n", m.config.Host, m.config.Port))
 	diag.WriteString(fmt.Sprintf("Protocol: %s\n", protocol))
@@ -163,6 +175,9 @@ func (m *SMTPMailer) SendWithDiag(subject, body string) TestConnectionResult {
 // TestConnectionDiag performs a full SMTP handshake and returns diagnostics.
 func (m *SMTPMailer) TestConnectionDiag() TestConnectionResult {
 	var diag strings.Builder
+	if err := m.validateEnvelope(); err != nil {
+		return TestConnectionResult{Diagnostics: diag.String(), Error: err}
+	}
 	protocol := normalizedSMTPProtocol(m.config.Protocol)
 	diag.WriteString(fmt.Sprintf("Host: %s:%d\n", m.config.Host, m.config.Port))
 	diag.WriteString(fmt.Sprintf("Protocol: %s\n", protocol))
@@ -225,16 +240,17 @@ func (m *SMTPMailer) connect() (*smtp.Client, bool, error) {
 		}
 		if shouldRetryWithNegotiatedSMTP(err) {
 			if m.logger != nil {
-				m.logger.Warn("SMTP implicit TLS failed; retrying with negotiated SMTP",
+				m.logger.Warn("SMTP implicit TLS failed; retrying with STARTTLS only",
 					"host", m.config.Host,
 					"port", m.config.Port,
 				)
 			}
-			client, encrypted, fallbackErr := m.connectNegotiated(addr, dialer)
+			// Explicit TLS must never silently downgrade to plaintext.
+			client, encrypted, fallbackErr := m.connectNegotiated(addr, dialer, true)
 			if fallbackErr == nil {
 				return client, encrypted, nil
 			}
-			return nil, false, fmt.Errorf("implicit TLS: %w; negotiated fallback: %v", err, fallbackErr)
+			return nil, false, fmt.Errorf("implicit TLS: %w; STARTTLS fallback: %v", err, fallbackErr)
 		}
 		return nil, false, fmt.Errorf("implicit TLS: %w", err)
 
@@ -261,14 +277,16 @@ func (m *SMTPMailer) connectAuto(addr string, dialer *net.Dialer) (*smtp.Client,
 				"port", m.config.Port,
 			)
 		}
-		client, encrypted, fallbackErr := m.connectNegotiated(addr, dialer)
+		// Auto mode negotiates: STARTTLS if offered, plaintext otherwise
+		// (authentication still refuses plaintext for non-local hosts).
+		client, encrypted, fallbackErr := m.connectNegotiated(addr, dialer, false)
 		if fallbackErr == nil {
 			return client, encrypted, nil
 		}
 		return nil, false, fmt.Errorf("implicit TLS: %w; negotiated fallback: %v", err, fallbackErr)
 	}
 
-	client, encrypted, err := m.connectNegotiated(addr, dialer)
+	client, encrypted, err := m.connectNegotiated(addr, dialer, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -307,14 +325,19 @@ func (m *SMTPMailer) connectSTARTTLS(addr string, dialer *net.Dialer) (*smtp.Cli
 	return client, true, nil
 }
 
-func (m *SMTPMailer) connectNegotiated(addr string, dialer *net.Dialer) (*smtp.Client, bool, error) {
+func (m *SMTPMailer) connectNegotiated(addr string, dialer *net.Dialer, requireEncryption bool) (*smtp.Client, bool, error) {
 	client, encrypted, err := m.connectPlain(addr, dialer)
 	if err != nil {
 		return nil, false, err
 	}
 	if ok, _ := client.Extension("STARTTLS"); !ok {
+		if requireEncryption {
+			client.Close()
+			return nil, false, errors.New("server does not offer STARTTLS")
+		}
 		return client, encrypted, nil
 	}
+	// STARTTLS is advertised: a failed upgrade must not fall back to plaintext.
 	if err := client.StartTLS(m.clientTLSConfig()); err != nil {
 		client.Close()
 		return nil, false, fmt.Errorf("STARTTLS: %w", err)
@@ -334,6 +357,32 @@ func (m *SMTPMailer) connectPlain(addr string, dialer *net.Dialer) (*smtp.Client
 		return nil, false, fmt.Errorf("SMTP client: %w", err)
 	}
 	return client, false, nil
+}
+
+func (m *SMTPMailer) validateEnvelope() error {
+	if containsCRLF(m.config.FromAddr) {
+		return fmt.Errorf("notify.Send: invalid From address: contains CR or LF")
+	}
+	for _, addr := range m.config.ToAddrs {
+		if containsCRLF(addr) {
+			return fmt.Errorf("notify.Send: invalid recipient address: contains CR or LF")
+		}
+	}
+	return nil
+}
+
+func containsCRLF(s string) bool {
+	return strings.ContainsAny(s, "\r\n")
+}
+
+// sanitizeHeaderValue strips CR and LF so a crafted Subject or display name
+// cannot inject extra headers. It replaces them with a space rather than
+// dropping them so the visible text stays close to the original.
+func sanitizeHeaderValue(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return s
 }
 
 func normalizedSMTPProtocol(protocol string) string {
@@ -378,15 +427,25 @@ func (m *SMTPMailer) authenticate(client *smtp.Client, encrypted bool) error {
 
 	protocol := normalizedSMTPProtocol(m.config.Protocol)
 	if !encrypted {
-		if protocol == "auto" && !isLocalSMTPHost(m.config.Host) {
-			return fmt.Errorf("server does not offer TLS; select None to allow unencrypted SMTP authentication")
+		switch {
+		case protocol == "none":
+			if m.logger != nil {
+				m.logger.Warn("SMTP AUTH is using an unencrypted connection; credentials will be sent in plaintext",
+					"host", m.config.Host,
+					"port", m.config.Port,
+				)
+			}
+		case isLocalSMTPHost(m.config.Host):
+			// Loopback traffic never leaves the host.
+		default:
+			// Fail closed for every mode that did not explicitly opt into
+			// plaintext, instead of relying on net/smtp to reject it later.
+			return fmt.Errorf("refusing to send SMTP credentials over an unencrypted connection; select None to allow unencrypted SMTP authentication")
 		}
-		if protocol == "none" && m.logger != nil {
-			m.logger.Warn("SMTP AUTH is using an unencrypted connection; credentials will be sent in plaintext",
-				"host", m.config.Host,
-				"port", m.config.Port,
-			)
-		}
+	}
+
+	if len(m.config.Username)+len(m.config.Password) > maxSMTPCredentialBytes {
+		return fmt.Errorf("SMTP username and password exceed %d bytes; re-enter the SMTP password", maxSMTPCredentialBytes)
 	}
 
 	auth := smtp.PlainAuth("", m.config.Username, m.config.Password, m.config.Host)
@@ -434,12 +493,14 @@ func isLocalSMTPHost(name string) bool {
 	return name == "localhost" || name == "127.0.0.1" || name == "::1"
 }
 
-// buildMessage constructs an RFC 2822 email message.
+// buildMessage constructs an RFC 2822 email message. Header values are
+// sanitized against CR/LF injection; envelope addresses are validated by
+// validateEnvelope before this runs.
 func (m *SMTPMailer) buildMessage(subject, body string) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("From: %s <%s>\r\n", m.config.FromName, m.config.FromAddr))
-	sb.WriteString(fmt.Sprintf("To: %s\r\n", strings.Join(m.config.ToAddrs, ", ")))
-	sb.WriteString(fmt.Sprintf("Subject: %s\r\n", subject))
+	sb.WriteString(fmt.Sprintf("From: %s <%s>\r\n", sanitizeHeaderValue(m.config.FromName), sanitizeHeaderValue(m.config.FromAddr)))
+	sb.WriteString(fmt.Sprintf("To: %s\r\n", sanitizeHeaderValue(strings.Join(m.config.ToAddrs, ", "))))
+	sb.WriteString(fmt.Sprintf("Subject: %s\r\n", sanitizeHeaderValue(subject)))
 	sb.WriteString("MIME-Version: 1.0\r\n")
 	sb.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 	sb.WriteString("\r\n")

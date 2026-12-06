@@ -800,6 +800,254 @@ func TestSMTPMailer_Send_VerifyHeaders(t *testing.T) {
 	}
 }
 
+// TestSMTPMailer_RefusesOversizedAuthLine is the regression test for the live
+// "auth: 500 5.5.2 Line too long" failure: a corrupt, oversized stored
+// password must be refused locally instead of being sent as an AUTH PLAIN
+// initial response that exceeds the server's command-line limit.
+func TestSMTPMailer_RefusesOversizedAuthLine(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu         sync.Mutex
+		authSeen   bool
+		maxLineLen int
+	)
+
+	addr, ln := mockSMTPServer(t, func(conn net.Conn) {
+		defer conn.Close()
+		fmt.Fprintf(conn, "220 mock.smtp.test ESMTP\r\n")
+		reader := bufio.NewReaderSize(conn, 1<<20)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			trimmed := strings.TrimRight(line, "\r\n")
+			mu.Lock()
+			if len(trimmed) > maxLineLen {
+				maxLineLen = len(trimmed)
+			}
+			mu.Unlock()
+			cmd := strings.ToUpper(strings.SplitN(trimmed, " ", 2)[0])
+			switch cmd {
+			case "EHLO", "HELO":
+				fmt.Fprintf(conn, "250-mock.smtp.test\r\n")
+				fmt.Fprintf(conn, "250 AUTH PLAIN LOGIN\r\n")
+			case "AUTH":
+				mu.Lock()
+				authSeen = true
+				mu.Unlock()
+				// Mirror the server that rejected the real credentials.
+				fmt.Fprintf(conn, "500 5.5.2 Line too long\r\n")
+			case "QUIT":
+				fmt.Fprintf(conn, "221 Bye\r\n")
+				return
+			default:
+				fmt.Fprintf(conn, "500 Unknown\r\n")
+			}
+		}
+	})
+	defer ln.Close()
+
+	host, port := splitHostPort(t, addr)
+	mailer := NewSMTPMailer(SMTPConfig{
+		Host:     host,
+		Port:     port,
+		Username: "user@test.com",
+		Password: strings.Repeat("a", 40000),
+		Protocol: "none",
+		FromAddr: "sender@test.com",
+		FromName: "Test",
+		ToAddrs:  []string{"recipient@test.com"},
+	}, slog.Default())
+
+	err := mailer.Send("Subject", "Body")
+	if err == nil {
+		t.Fatal("expected Send to refuse corrupt oversized credentials")
+	}
+	if !strings.Contains(err.Error(), "re-enter") {
+		t.Errorf("expected actionable credential error, got %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if authSeen {
+		t.Error("oversized credentials must not be sent as an AUTH command")
+	}
+	if maxLineLen > 512 {
+		t.Errorf("client sent a command line of %d bytes; SMTP limits it to 512", maxLineLen)
+	}
+}
+
+// TestSMTPMailer_RejectsCRLFInAddresses verifies envelope addresses with CR/LF
+// are rejected before any network connection is made.
+func TestSMTPMailer_RejectsCRLFInAddresses(t *testing.T) {
+	t.Parallel()
+
+	var connections atomic.Int32
+	addr, ln := mockSMTPServer(t, func(conn net.Conn) {
+		connections.Add(1)
+		conn.Close()
+	})
+	defer ln.Close()
+
+	host, port := splitHostPort(t, addr)
+	mailer := NewSMTPMailer(SMTPConfig{
+		Host:     host,
+		Port:     port,
+		Protocol: "none",
+		FromAddr: "sender@test.com\r\nBcc: evil@example.com",
+		FromName: "Test",
+		ToAddrs:  []string{"recipient@test.com"},
+	}, slog.Default())
+
+	if err := mailer.Send("Subject", "Body"); err == nil {
+		t.Fatal("expected CRLF in From address to be rejected")
+	}
+	if got := connections.Load(); got != 0 {
+		t.Errorf("invalid addresses must be rejected before connecting, saw %d connections", got)
+	}
+}
+
+// TestSMTPMailer_SanitizesHeaderInjection verifies that CR/LF in the Subject
+// or display name cannot inject additional headers into the message.
+func TestSMTPMailer_SanitizesHeaderInjection(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		gotData string
+	)
+	addr, ln := mockSMTPServer(t, func(conn net.Conn) {
+		defer conn.Close()
+		fmt.Fprintf(conn, "220 mock ESMTP\r\n")
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			cmd := strings.ToUpper(strings.SplitN(scanner.Text(), " ", 2)[0])
+			switch cmd {
+			case "EHLO", "HELO":
+				fmt.Fprintf(conn, "250-mock\r\n")
+				fmt.Fprintf(conn, "250 AUTH PLAIN LOGIN\r\n")
+			case "AUTH":
+				fmt.Fprintf(conn, "235 OK\r\n")
+			case "MAIL", "RCPT":
+				fmt.Fprintf(conn, "250 OK\r\n")
+			case "DATA":
+				fmt.Fprintf(conn, "354 Go ahead\r\n")
+				var sb strings.Builder
+				for scanner.Scan() {
+					if scanner.Text() == "." {
+						break
+					}
+					sb.WriteString(scanner.Text())
+					sb.WriteString("\r\n")
+				}
+				mu.Lock()
+				gotData = sb.String()
+				mu.Unlock()
+				fmt.Fprintf(conn, "250 OK\r\n")
+			case "QUIT":
+				fmt.Fprintf(conn, "221 Bye\r\n")
+				return
+			default:
+				fmt.Fprintf(conn, "500 Unknown\r\n")
+			}
+		}
+	})
+	defer ln.Close()
+
+	host, port := splitHostPort(t, addr)
+	mailer := NewSMTPMailer(SMTPConfig{
+		Host:     host,
+		Port:     port,
+		Protocol: "none",
+		FromAddr: "sender@test.com",
+		FromName: "onWatch\r\nX-Evil: 1",
+		ToAddrs:  []string{"recipient@test.com"},
+	}, slog.Default())
+
+	if err := mailer.Send("Quota\r\nBcc: evil@example.com", "Body"); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+
+	mu.Lock()
+	data := gotData
+	mu.Unlock()
+	if strings.Contains(data, "\r\nBcc:") || strings.Contains(data, "\r\nbcc:") {
+		t.Errorf("Subject injected a Bcc header:\n%s", data)
+	}
+	if strings.Contains(data, "\r\nX-Evil:") {
+		t.Errorf("display name injected a header:\n%s", data)
+	}
+	if !strings.Contains(data, "Subject: Quota Bcc: evil@example.com") {
+		t.Errorf("expected sanitized Subject header, got:\n%s", data)
+	}
+}
+
+// TestSMTPMailer_ExplicitTLSNeverDowngradesToPlaintext verifies that explicit
+// implicit-TLS mode fails closed when the server neither speaks TLS nor offers
+// STARTTLS, rather than falling back to a plaintext connection.
+func TestSMTPMailer_ExplicitTLSNeverDowngradesToPlaintext(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu       sync.Mutex
+		authSeen bool
+	)
+	addr, ln := mockSMTPServer(t, func(conn net.Conn) {
+		defer conn.Close()
+		// Greet in plaintext so the implicit-TLS handshake fails, then never
+		// advertise STARTTLS.
+		fmt.Fprintf(conn, "220 mock.smtp.test ESMTP\r\n")
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			cmd := strings.ToUpper(strings.SplitN(scanner.Text(), " ", 2)[0])
+			switch cmd {
+			case "EHLO", "HELO":
+				fmt.Fprintf(conn, "250-mock.smtp.test\r\n")
+				fmt.Fprintf(conn, "250 AUTH PLAIN LOGIN\r\n")
+			case "AUTH":
+				mu.Lock()
+				authSeen = true
+				mu.Unlock()
+				fmt.Fprintf(conn, "235 OK\r\n")
+			case "QUIT":
+				fmt.Fprintf(conn, "221 Bye\r\n")
+				return
+			default:
+				fmt.Fprintf(conn, "500 Unknown\r\n")
+			}
+		}
+	})
+	defer ln.Close()
+
+	host, port := splitHostPort(t, addr)
+	mailer := NewSMTPMailer(SMTPConfig{
+		Host:     host,
+		Port:     port,
+		Username: "user@test.com",
+		Password: "pass",
+		Protocol: "tls",
+		FromAddr: "sender@test.com",
+		FromName: "Test",
+		ToAddrs:  []string{"recipient@test.com"},
+	}, slog.Default())
+
+	err := mailer.Send("Subject", "Body")
+	if err == nil {
+		t.Fatal("expected explicit TLS to fail closed")
+	}
+	if !strings.Contains(err.Error(), "STARTTLS") {
+		t.Errorf("expected a STARTTLS refusal, got %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if authSeen {
+		t.Error("credentials must not be sent over a plaintext connection")
+	}
+}
+
 // splitHostPort is a test helper to split "host:port" into parts.
 func splitHostPort(t *testing.T, addr string) (string, int) {
 	t.Helper()
