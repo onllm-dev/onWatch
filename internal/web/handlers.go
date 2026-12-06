@@ -6776,9 +6776,37 @@ func (h *Handler) buildZaiInsights(hidden map[string]bool) insightsResponse {
 
 // ── Anthropic Provider Handlers ──
 
+// anthropicAccountParam reads ?account= for Anthropic endpoints. 0 (absent or
+// invalid) means the System default account. An id that is not an Anthropic
+// account simply has no Anthropic rows.
+func anthropicAccountParam(r *http.Request) int64 {
+	if r == nil {
+		return 0
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("account"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+// anthropicTrackerFor returns the tracker that summarizes an account. Summaries
+// only read the store, so a non-default account gets a fresh tracker bound to
+// it. nil when tracking is off.
+func (h *Handler) anthropicTrackerFor(account int64) *tracker.AnthropicTracker {
+	if h.anthropicTracker == nil || h.store == nil {
+		return nil
+	}
+	if account <= 0 || account == h.store.AnthropicDefaultAccountID() {
+		return h.anthropicTracker
+	}
+	return tracker.NewAnthropicTrackerForAccount(h.store, h.logger, account)
+}
+
 // currentAnthropic returns Anthropic quota status.
 func (h *Handler) currentAnthropic(w http.ResponseWriter, r *http.Request) {
-	respondJSON(w, http.StatusOK, h.buildAnthropicCurrent())
+	response, _, _ := h.buildAnthropicCurrentForAccountOK(anthropicAccountParam(r))
+	respondJSON(w, http.StatusOK, response)
 }
 
 // buildAnthropicCurrent builds the Anthropic current quota response map.
@@ -6790,9 +6818,15 @@ func (h *Handler) buildAnthropicCurrent() map[string]interface{} {
 }
 
 // buildAnthropicCurrentOK is buildAnthropicCurrent with an explicit storage
-// outcome. The builder prefers the per-quota merge and falls back to the single
-// latest snapshot, so only a failure of both reads is a storage failure.
+// outcome, for the System default account.
 func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, readOK bool, hasData bool) {
+	return h.buildAnthropicCurrentForAccountOK(0)
+}
+
+// buildAnthropicCurrentForAccountOK builds one account's current quotas. The
+// builder prefers the per-quota merge and falls back to the single latest
+// snapshot, so only a failure of both reads is a storage failure.
+func (h *Handler) buildAnthropicCurrentForAccountOK(account int64) (response map[string]interface{}, readOK bool, hasData bool) {
 	now := time.Now().UTC()
 	response = map[string]interface{}{
 		"capturedAt": now.Format(time.RFC3339),
@@ -6806,11 +6840,11 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 	// Get per-quota latest values (merges statusline + API snapshots).
 	// This ensures we show Sonnet/extra_usage from older API polls alongside
 	// fresh five_hour/seven_day from statusline.
-	latestPerQuota, err := h.store.QueryAnthropicLatestPerQuota()
+	latestPerQuota, err := h.store.QueryAnthropicLatestPerQuotaForAccount(account)
 	if err != nil {
 		h.logger.Error("failed to query latest per-quota Anthropic data", "error", err)
 		// Fall back to single-snapshot approach
-		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response)
+		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response, account)
 		if !snapOK {
 			return response, false, false
 		}
@@ -6820,7 +6854,7 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 	if len(latestPerQuota) == 0 {
 		// The per-quota table is empty; the single-snapshot read can still hold
 		// an older API poll, and its outcome decides success.
-		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response)
+		response, snapOK, snapData := h.buildAnthropicCurrentFallbackOK(response, account)
 		if !snapOK {
 			return response, false, false
 		}
@@ -6849,6 +6883,7 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 	// Initialise so an empty result serialises as [] like the public builder
 	// always did, not null.
 	quotas := make([]map[string]interface{}, 0, len(latestPerQuota))
+	tr := h.anthropicTrackerFor(account)
 	for _, q := range latestPerQuota {
 		age := now.Sub(q.CapturedAt)
 		qMap := map[string]interface{}{
@@ -6868,8 +6903,8 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 			qMap["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
 		}
 		// Enrich with tracker data
-		if h.anthropicTracker != nil {
-			if summary, err := h.anthropicTracker.UsageSummary(q.Name); err == nil && summary != nil {
+		if tr != nil {
+			if summary, err := tr.UsageSummary(q.Name); err == nil && summary != nil {
 				qMap["currentRate"] = summary.CurrentRate
 				qMap["projectedUtil"] = summary.ProjectedUtil
 			}
@@ -6884,14 +6919,14 @@ func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, re
 // buildAnthropicCurrentFallback uses the single latest snapshot when per-quota
 // merge fails. This preserves the original behavior as a safety net.
 func (h *Handler) buildAnthropicCurrentFallback(response map[string]interface{}) map[string]interface{} {
-	response, _, _ = h.buildAnthropicCurrentFallbackOK(response)
+	response, _, _ = h.buildAnthropicCurrentFallbackOK(response, 0)
 	return response
 }
 
 // buildAnthropicCurrentFallbackOK is buildAnthropicCurrentFallback with an
-// explicit storage outcome.
-func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{}) (result map[string]interface{}, readOK bool, hasData bool) {
-	latest, err := h.store.QueryLatestAnthropic()
+// explicit storage outcome, for one account (0 = System default).
+func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{}, account int64) (result map[string]interface{}, readOK bool, hasData bool) {
+	latest, err := h.store.QueryLatestAnthropicForAccount(account)
 	if err != nil {
 		return response, false, false
 	}
@@ -6915,6 +6950,7 @@ func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{
 	// public builder always did.
 	quotas := make([]map[string]interface{}, 0, len(orderedQuotas))
 	age := now.Sub(latest.CapturedAt)
+	tr := h.anthropicTrackerFor(account)
 	for _, q := range orderedQuotas {
 		qMap := map[string]interface{}{
 			"name":          q.Name,
@@ -6932,8 +6968,8 @@ func (h *Handler) buildAnthropicCurrentFallbackOK(response map[string]interface{
 			qMap["timeUntilReset"] = formatDuration(timeUntilReset)
 			qMap["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
 		}
-		if h.anthropicTracker != nil {
-			if summary, err := h.anthropicTracker.UsageSummary(q.Name); err == nil && summary != nil {
+		if tr != nil {
+			if summary, err := tr.UsageSummary(q.Name); err == nil && summary != nil {
 				qMap["currentRate"] = summary.CurrentRate
 				qMap["projectedUtil"] = summary.ProjectedUtil
 			}
@@ -6996,7 +7032,7 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	start := now.Add(-duration)
-	snapshots, err := h.store.QueryAnthropicRangeSampled(start, now)
+	snapshots, err := h.store.QueryAnthropicRangeSampledForAccount(anthropicAccountParam(r), start, now)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic history", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query history")
@@ -7063,7 +7099,7 @@ func (h *Handler) cyclesAnthropic(w http.ResponseWriter, r *http.Request) {
 	rangeDur := parseInsightsRange(r.URL.Query().Get("range"))
 	since := time.Now().UTC().Add(-rangeDur)
 
-	points, err := h.store.QueryAnthropicUtilizationSeries(quotaName, since)
+	points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(anthropicAccountParam(r), quotaName, since)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic utilization series", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query cycles")
@@ -7122,17 +7158,22 @@ func anthropicCycleToMap(cycle *store.AnthropicResetCycle) map[string]interface{
 
 // summaryAnthropic returns Anthropic usage summary.
 func (h *Handler) summaryAnthropic(w http.ResponseWriter, r *http.Request) {
-	respondJSON(w, http.StatusOK, h.buildAnthropicSummaryMap())
+	respondJSON(w, http.StatusOK, h.buildAnthropicSummaryMapForAccount(anthropicAccountParam(r)))
 }
 
-// buildAnthropicSummaryMap builds the Anthropic summary response.
+// buildAnthropicSummaryMap builds the System default account's summary.
 func (h *Handler) buildAnthropicSummaryMap() map[string]interface{} {
+	return h.buildAnthropicSummaryMapForAccount(0)
+}
+
+// buildAnthropicSummaryMapForAccount builds one account's summary response.
+func (h *Handler) buildAnthropicSummaryMapForAccount(account int64) map[string]interface{} {
 	response := map[string]interface{}{}
-	if h.anthropicTracker != nil && h.store != nil {
-		latest, err := h.store.QueryLatestAnthropic()
+	if tr := h.anthropicTrackerFor(account); tr != nil && h.store != nil {
+		latest, err := h.store.QueryLatestAnthropicForAccount(account)
 		if err == nil && latest != nil {
 			for _, q := range latest.Quotas {
-				if summary, err := h.anthropicTracker.UsageSummary(q.Name); err == nil && summary != nil {
+				if summary, err := tr.UsageSummary(q.Name); err == nil && summary != nil {
 					response[q.Name] = buildAnthropicSummaryResponse(summary)
 				}
 			}
@@ -7167,16 +7208,22 @@ func buildAnthropicSummaryResponse(summary *tracker.AnthropicSummary) map[string
 // insightsAnthropic returns Anthropic deep analytics.
 func (h *Handler) insightsAnthropic(w http.ResponseWriter, r *http.Request, rangeDur time.Duration) {
 	hidden := h.getHiddenInsightKeys()
-	respondInsights(w, h.buildAnthropicInsights(hidden, rangeDur))
+	respondInsights(w, h.buildAnthropicInsightsForAccount(hidden, rangeDur, anthropicAccountParam(r)))
 }
 
-// buildAnthropicInsights builds the Anthropic insights response with per-quota analytics.
+// buildAnthropicInsights builds the System default account's insights.
 func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.Duration) insightsResponse {
+	return h.buildAnthropicInsightsForAccount(hidden, rangeDur, 0)
+}
+
+// buildAnthropicInsightsForAccount builds one account's insights with
+// per-quota analytics.
+func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, rangeDur time.Duration, account int64) insightsResponse {
 	resp := insightsResponse{Stats: []insightStat{}, Insights: []insightItem{}}
 	if h.store == nil {
 		return resp
 	}
-	latest, err := h.store.QueryLatestAnthropic()
+	latest, err := h.store.QueryLatestAnthropicForAccount(account)
 	markPartial(&resp.partial, err)
 	if err != nil || latest == nil {
 		resp.Insights = append(resp.Insights, insightItem{
@@ -7188,11 +7235,11 @@ func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.D
 	}
 
 	// Collect summaries for all quotas
-	quotaNames, _ := h.store.QueryAllAnthropicQuotaNames()
+	quotaNames, _ := h.store.QueryAllAnthropicQuotaNamesForAccount(account)
 	summaries := map[string]*tracker.AnthropicSummary{}
-	if h.anthropicTracker != nil {
+	if tr := h.anthropicTrackerFor(account); tr != nil {
 		for _, name := range quotaNames {
-			if s, err := h.anthropicTracker.UsageSummary(name); err == nil && s != nil {
+			if s, err := tr.UsageSummary(name); err == nil && s != nil {
 				summaries[name] = s
 			}
 		}
@@ -7204,7 +7251,7 @@ func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.D
 	quotaBillingAvg := map[string]float64{}
 	quotaBillingPeak := map[string]float64{}
 	for _, name := range quotaNames {
-		cycles, err := h.store.QueryAnthropicCycleHistory(name, 50)
+		cycles, err := h.store.QueryAnthropicCycleHistoryForAccount(account, name, 50)
 		if err == nil && len(cycles) > 0 {
 			quotaCycles[name] = cycles
 			quotaBillingCount[name] = anthropicBillingPeriodCount(cycles)
@@ -7248,7 +7295,7 @@ func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.D
 			continue
 		}
 		s := summaries[q.Name]
-		rate := h.computeAnthropicRate(q.Name, q.Utilization, s)
+		rate := h.computeAnthropicRateForAccount(account, q.Name, q.Utilization, s)
 		quotaRates[q.Name] = rate
 
 		var item insightItem
@@ -7444,6 +7491,11 @@ type anthropicQuotaRate struct {
 
 // computeAnthropicRate computes burn rate from recent snapshots, falling back to tracker summary.
 func (h *Handler) computeAnthropicRate(quotaName string, currentUtil float64, summary *tracker.AnthropicSummary) anthropicQuotaRate {
+	return h.computeAnthropicRateForAccount(0, quotaName, currentUtil, summary)
+}
+
+// computeAnthropicRateForAccount is computeAnthropicRate for one account.
+func (h *Handler) computeAnthropicRateForAccount(account int64, quotaName string, currentUtil float64, summary *tracker.AnthropicSummary) anthropicQuotaRate {
 	var result anthropicQuotaRate
 
 	// Fill reset time from summary
@@ -7453,7 +7505,7 @@ func (h *Handler) computeAnthropicRate(quotaName string, currentUtil float64, su
 
 	// Try recent snapshots (last 30 min) for a responsive burn rate
 	if h.store != nil {
-		points, err := h.store.QueryAnthropicUtilizationSeries(quotaName, time.Now().Add(-30*time.Minute))
+		points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(account, quotaName, time.Now().Add(-30*time.Minute))
 		if err == nil && len(points) >= 2 {
 			first := points[0]
 			last := points[len(points)-1]
@@ -9036,7 +9088,7 @@ func (h *Handler) cycleOverviewAnthropic(w http.ResponseWriter, r *http.Request)
 	}
 
 	limit := parseCycleOverviewLimit(r)
-	rows, err := h.store.QueryAnthropicCycleOverview(groupBy, limit)
+	rows, err := h.store.QueryAnthropicCycleOverviewForAccount(anthropicAccountParam(r), groupBy, limit)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic cycle overview", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query cycle overview")
@@ -13060,7 +13112,7 @@ func (h *Handler) loggingHistoryAnthropic(w http.ResponseWriter, r *http.Request
 	}
 
 	start, end, limit := h.loggingHistoryRangeAndLimit(r)
-	snapshots, err := h.store.QueryAnthropicRange(start, end, limit)
+	snapshots, err := h.store.QueryAnthropicRangeForAccount(anthropicAccountParam(r), start, end, limit)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic snapshots", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query logging history")
@@ -13574,4 +13626,53 @@ func (h *Handler) SimulateAlert(w http.ResponseWriter, r *http.Request) {
 		"message":  req.Message,
 		"provider": req.Provider,
 	})
+}
+
+// anthropicAccountActiveWindow is how recently an account must have data to
+// be offered in the dashboard's account selector. Rows are kept forever.
+const anthropicAccountActiveWindow = 30 * 24 * time.Hour
+
+// AnthropicAccounts lists the Claude logins with recent data, the System
+// default first, for the dashboard's account selector.
+func (h *Handler) AnthropicAccounts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		respondError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	out := []map[string]interface{}{}
+	if h.store == nil || h.config == nil || !h.config.HasProvider("anthropic") {
+		respondJSON(w, http.StatusOK, map[string]interface{}{"accounts": out})
+		return
+	}
+	accounts, err := h.store.QueryAnthropicAccounts()
+	if err != nil {
+		h.logger.Error("failed to list Anthropic accounts", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to list accounts")
+		return
+	}
+	cutoff := time.Now().Add(-anthropicAccountActiveWindow)
+	for _, a := range accounts {
+		if !a.IsDefault && (a.LastSeenAt.IsZero() || a.LastSeenAt.Before(cutoff)) {
+			continue
+		}
+		label := a.Label
+		if label == "" {
+			if a.IsDefault {
+				label = "System default"
+			} else {
+				label = "Claude account"
+			}
+		}
+		entry := map[string]interface{}{
+			"accountId": a.ID,
+			"label":     label,
+			"isDefault": a.IsDefault,
+			"hasData":   !a.LastSeenAt.IsZero(),
+		}
+		if !a.LastSeenAt.IsZero() {
+			entry["lastSeenAt"] = a.LastSeenAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, entry)
+	}
+	respondJSON(w, http.StatusOK, map[string]interface{}{"accounts": out})
 }

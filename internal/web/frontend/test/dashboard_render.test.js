@@ -10,6 +10,12 @@ await import('../legacy.js');
 
 const {
   allViewEntryIsWaiting,
+  pickAnthropicAccount,
+  populateAnthropicAccountMenu,
+  switchAnthropicAccount,
+  requestAccountChanged,
+  chartAccountLabel,
+  markHistoryFailureStale,
   State,
   buildInsightCardsHTML,
   computeYMax,
@@ -423,5 +429,80 @@ describe('All view waiting line', () => {
     expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [{ label: 'Balance', value: '$4' }], insights: [] } })).toBe(false);
     expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [], insights: [{ title: 'Rate', metric: '2%/hr' }] } })).toBe(false);
     expect(allViewEntryIsWaiting({ ...empty, accountsGroup: [] })).toBe(false);
+  });
+});
+
+describe('Anthropic account picker', () => {
+  const accounts = [
+    { accountId: 7, label: 'Ann (Pro)', isDefault: true, lastSeenAt: '2026-12-06T10:00:00Z' },
+    { accountId: 9, label: 'Ann (Max 5x)', isDefault: false, lastSeenAt: '2026-12-06T12:00:00Z' },
+  ];
+
+  it('keeps a stored choice that still exists, else shows the login with the newest data', () => {
+    expect(pickAnthropicAccount(accounts, '7')).toBe(7);
+    expect(pickAnthropicAccount(accounts, '42')).toBe(9);
+    expect(pickAnthropicAccount(accounts, null)).toBe(9);
+    expect(pickAnthropicAccount([], null)).toBeNull();
+  });
+
+  it('lists every login as an option and labels the trigger with the selected one', () => {
+    showProvider('anthropic');
+    document.body.insertAdjacentHTML('beforeend', `
+      <div id="anthropic-profile-dropdown" style="display:none">
+        <button id="anthropic-profile-trigger"><span id="anthropic-profile-label">Account</span></button>
+        <ul id="anthropic-profile-menu"></ul>
+      </div>`);
+    State.anthropicAccounts = accounts;
+    State.anthropicAccount = 9;
+    populateAnthropicAccountMenu();
+    const options = [...document.querySelectorAll('#anthropic-profile-menu [role="option"]')];
+    expect(options.map(o => o.textContent)).toEqual(['Ann (Pro)', 'Ann (Max 5x)']);
+    expect(options[1].getAttribute('aria-selected')).toBe('true');
+    expect(document.getElementById('anthropic-profile-label').textContent).toBe('Ann (Max 5x)');
+    expect(document.getElementById('anthropic-profile-dropdown').style.display).toBe('');
+  });
+
+  it('stays hidden with a single login', () => {
+    showProvider('anthropic');
+    document.body.insertAdjacentHTML('beforeend', `
+      <div id="anthropic-profile-dropdown" style="display:none"><ul id="anthropic-profile-menu"></ul></div>`);
+    State.anthropicAccounts = [accounts[0]];
+    populateAnthropicAccountMenu();
+    expect(document.getElementById('anthropic-profile-dropdown').style.display).toBe('none');
+  });
+
+  it('drops a response for the login the user switched away from', () => {
+    State.anthropicAccount = 9;
+    expect(requestAccountChanged('anthropic', 9)).toBe(false);
+    expect(requestAccountChanged('anthropic', 7)).toBe(true);
+    // Providers without a one-account-at-a-time page are never dropped.
+    expect(requestAccountChanged('minimax', 7)).toBe(false);
+  });
+
+  it('picks the session columns again for the next login', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    showProvider('anthropic');
+    State.anthropicAccounts = accounts;
+    State.anthropicAccount = 7;
+    State.anthropicSessionQuotas = ['five_hour', 'seven_day'];
+    switchAnthropicAccount(9);
+    expect(State.anthropicAccount).toBe(9);
+    expect(State.anthropicSessionQuotas).toEqual([]);
+  });
+
+  it('marks the chart stale with both login names when the new login fails to load', () => {
+    showProvider('anthropic');
+    const controls = container('chart-host');
+    controls.className = 'chart-container';
+    State.anthropicAccounts = accounts;
+    State.anthropicAccount = 7;
+    State.currentRange = '24h';
+    State.historyRequestSeq = 3;
+    State.chart = { renderKey: { provider: 'anthropic', account: 7, accountLabel: chartAccountLabel('anthropic'), range: '24h', lastSuccessAt: Date.now() } };
+    State.anthropicAccount = 9;
+    markHistoryFailureStale('anthropic', '24h', 3, 9);
+    const reason = document.getElementById('chart-stale-dot').getAttribute('title');
+    expect(reason).toContain('Showing Ann (Pro) data');
+    expect(reason).toContain('Ann (Max 5x) failed to load');
   });
 });

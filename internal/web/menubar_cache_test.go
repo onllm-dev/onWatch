@@ -1069,7 +1069,7 @@ func TestDashboardBuildersMatchMainBehaviour(t *testing.T) {
 		response, readOK, hasData := h.buildAnthropicCurrentFallbackOK(map[string]interface{}{
 			"capturedAt": time.Now().UTC().Format(time.RFC3339),
 			"quotas":     []interface{}{},
-		})
+		}, 0)
 		if !readOK || hasData {
 			t.Fatalf("fallback with no snapshot = readOK %v hasData %v, want true/false", readOK, hasData)
 		}

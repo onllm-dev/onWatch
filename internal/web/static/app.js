@@ -96,14 +96,21 @@
       param += minimaxAccountParam();
     } else if (provider === "alibaba") {
       param += alibabaAccountParam();
+    } else if (provider === "anthropic") {
+      param += anthropicAccountParam();
     }
     return param;
   }
   function isAccountsOverviewMode(provider = getCurrentProvider()) {
     return provider === "codex" && State.codexAccount === "all" || provider === "minimax" && State.minimaxAccount === "all" || provider === "alibaba" && State.alibabaAccount === "all";
   }
+  function isNonDefaultAnthropicAccount(provider = getCurrentProvider()) {
+    if (provider !== "anthropic" || !State.anthropicAccount) return false;
+    const account = (State.anthropicAccounts || []).find((a) => a.accountId === State.anthropicAccount);
+    return Boolean(account && !account.isDefault);
+  }
   function shouldShowSessionsTable(provider = getCurrentProvider()) {
-    return provider !== "both" && provider !== "cursor" && provider !== "zenmux" && provider !== "api-integrations" && !isAccountsOverviewMode(provider);
+    return provider !== "both" && provider !== "cursor" && provider !== "zenmux" && provider !== "api-integrations" && !isAccountsOverviewMode(provider) && !isNonDefaultAnthropicAccount(provider);
   }
   function shouldShowCyclesTable(provider = getCurrentProvider()) {
     return provider !== "both" && provider !== "zenmux" && provider !== "api-integrations";
@@ -172,6 +179,10 @@
     codexProfiles: [],
     codexPlanType: "",
     codexQuotaNames: [],
+    // Anthropic account (Claude login) shown on the Anthropic page; null is the
+    // System default.
+    anthropicAccount: null,
+    anthropicAccounts: [],
     allProvidersCurrent: null,
     allProvidersInsights: null,
     allProvidersHistory: null,
@@ -222,6 +233,12 @@
   });
   Object.assign(globalThis, {
     allViewEntryIsWaiting,
+    pickAnthropicAccount,
+    populateAnthropicAccountMenu,
+    switchAnthropicAccount,
+    requestAccountChanged,
+    chartAccountLabel,
+    markHistoryFailureStale,
     buildInsightCardsHTML,
     computeYMax,
     escapeHtml,
@@ -739,6 +756,132 @@
     if (!State.alibabaAccount || State.alibabaAccount === "all") return "";
     return `&account=${encodeURIComponent(State.alibabaAccount)}`;
   }
+  function anthropicAccountParam() {
+    if (!State.anthropicAccount) return "";
+    return `&account=${encodeURIComponent(State.anthropicAccount)}`;
+  }
+  function pickAnthropicAccount(accounts, stored) {
+    if (!Array.isArray(accounts) || accounts.length === 0) return null;
+    const storedId = parseInt(stored, 10);
+    if (!isNaN(storedId) && accounts.some((a) => a.accountId === storedId)) return storedId;
+    const newest = [...accounts].sort((a, b) => String(b.lastSeenAt || "").localeCompare(String(a.lastSeenAt || "")))[0];
+    return newest.accountId;
+  }
+  async function loadAnthropicAccounts(refresh) {
+    try {
+      const res = await authFetch(`${API_BASE}/api/anthropic/accounts`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      if (refresh) {
+        const shape = (list) => list.map((a) => `${a.accountId}:${a.label}`).join("|");
+        if (shape(accounts) === shape(State.anthropicAccounts || [])) return;
+        State.anthropicAccounts = accounts;
+      } else {
+        State.anthropicAccounts = accounts;
+        let stored = null;
+        try {
+          stored = localStorage.getItem("onwatch-anthropic-account");
+        } catch (e) {
+          stored = null;
+        }
+        State.anthropicAccount = pickAnthropicAccount(accounts, stored);
+      }
+      populateAnthropicAccountMenu();
+    } catch (e) {
+    }
+  }
+  function populateAnthropicAccountMenu() {
+    const dropdown = document.getElementById("anthropic-profile-dropdown");
+    const menu = document.getElementById("anthropic-profile-menu");
+    const label = document.getElementById("anthropic-profile-label");
+    if (!dropdown || !menu) return;
+    const accounts = State.anthropicAccounts || [];
+    const show = getCurrentProvider() === "anthropic" && accounts.length > 1;
+    dropdown.style.display = show ? "" : "none";
+    if (!show) return;
+    menu.innerHTML = "";
+    for (const account of accounts) {
+      const li = document.createElement("li");
+      const active = account.accountId === State.anthropicAccount;
+      li.className = "codex-profile-item" + (active ? " active" : "");
+      li.dataset.accountId = account.accountId;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", active ? "true" : "false");
+      li.tabIndex = -1;
+      li.textContent = account.label || "Claude account";
+      if (account.isDefault) {
+        li.title = "System default login (~/.claude). onWatch refreshes this account's token; other logins are read-only.";
+      }
+      const choose = () => {
+        closeAnthropicAccountMenu(true);
+        switchAnthropicAccount(account.accountId);
+      };
+      li.addEventListener("click", choose);
+      li.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          choose();
+        }
+      });
+      menu.appendChild(li);
+    }
+    const current = accounts.find((a) => a.accountId === State.anthropicAccount);
+    if (label && current) label.textContent = current.label || "Claude account";
+    const sessionsEl = document.getElementById("sessions-section");
+    if (sessionsEl) sessionsEl.hidden = isNonDefaultAnthropicAccount();
+  }
+  function switchAnthropicAccount(accountId) {
+    if (State.anthropicAccount === accountId) return;
+    State.anthropicAccount = accountId;
+    try {
+      localStorage.setItem("onwatch-anthropic-account", String(accountId));
+    } catch (e) {
+    }
+    State.anthropicSessionQuotas = [];
+    populateAnthropicAccountMenu();
+    refreshAll();
+  }
+  function closeAnthropicAccountMenu(returnFocus) {
+    const trigger = document.getElementById("anthropic-profile-trigger");
+    const menu = document.getElementById("anthropic-profile-menu");
+    if (!menu || !menu.classList.contains("open")) return;
+    menu.classList.remove("open");
+    if (trigger) {
+      trigger.setAttribute("aria-expanded", "false");
+      if (returnFocus) trigger.focus();
+    }
+  }
+  function initAnthropicAccountMenu() {
+    const trigger = document.getElementById("anthropic-profile-trigger");
+    const menu = document.getElementById("anthropic-profile-menu");
+    if (!trigger || !menu) return;
+    const items = () => Array.from(menu.querySelectorAll('[role="option"]'));
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const isOpen = menu.classList.toggle("open");
+      trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      if (isOpen) (menu.querySelector('[aria-selected="true"]') || items()[0])?.focus();
+    });
+    menu.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+      e.preventDefault();
+      const list = items();
+      if (list.length === 0) return;
+      const idx = list.indexOf(document.activeElement);
+      let next = 0;
+      if (e.key === "End") next = list.length - 1;
+      else if (e.key === "ArrowDown") next = idx < 0 ? 0 : (idx + 1) % list.length;
+      else if (e.key === "ArrowUp") next = idx < 0 ? list.length - 1 : (idx - 1 + list.length) % list.length;
+      list[next].focus();
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#anthropic-profile-dropdown")) closeAnthropicAccountMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeAnthropicAccountMenu(menu.contains(document.activeElement));
+    });
+  }
   var insightCorrelations = [
     ["cycle_utilization", "token_budget"],
     ["tool_share", "tool_breakdown"],
@@ -972,8 +1115,9 @@
     // amber
   };
   var anthropicChartColorFallback = [
-    { border: "#14B8A6", bg: "rgba(20, 184, 166, 0.08)" },
-    { border: "#EC4899", bg: "rgba(236, 72, 153, 0.08)" }
+    { border: "#EC4899", bg: "rgba(236, 72, 153, 0.08)" },
+    { border: "#84CC16", bg: "rgba(132, 204, 22, 0.08)" },
+    { border: "#14B8A6", bg: "rgba(20, 184, 166, 0.08)" }
   ];
   function zaiQuotaLabel(quotaKey, fallback) {
     const name = State.currentQuotas && State.currentQuotas[quotaKey] && State.currentQuotas[quotaKey].name;
@@ -1575,7 +1719,7 @@
     const rangeKey = range.toLowerCase();
     const timeUnit = ["7d", "30d", "15d"].includes(rangeKey) ? "day" : "hour";
     try {
-      const res = await authFetch(`${API_BASE}/api/history?range=${range}&provider=anthropic`);
+      const res = await authFetch(`${API_BASE}/api/history?range=${range}&provider=anthropic${anthropicAccountParam()}`);
       if (!res.ok) return;
       const data = await res.json();
       if (!Array.isArray(data) || data.length === 0) return;
@@ -1622,7 +1766,7 @@
   }
   async function loadAnthropicModalCycles(quotaName) {
     try {
-      const res = await authFetch(`${API_BASE}/api/cycles?type=${quotaName}&provider=anthropic`);
+      const res = await authFetch(`${API_BASE}/api/cycles?type=${quotaName}&provider=anthropic${anthropicAccountParam()}`);
       if (!res.ok) return;
       const cycles = await res.json();
       const tbody = document.getElementById("modal-cycles-tbody");
@@ -4801,7 +4945,7 @@
   }
   async function fetchCurrent() {
     const requestProvider = getCurrentProvider();
-    const requestAccount = requestProvider === "codex" ? State.codexAccount : null;
+    const requestAccount = requestAccountFor(requestProvider);
     const requestSeq = (State.currentRequestSeq || 0) + 1;
     State.currentRequestSeq = requestSeq;
     syncAccountsOverviewLayout();
@@ -4850,7 +4994,7 @@
       requestAnimationFrame(() => {
         if (State.currentRequestSeq !== requestSeq) return;
         if (getCurrentProvider() !== requestProvider) return;
-        if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+        if (requestAccountChanged(requestProvider, requestAccount)) return;
         const provider = requestProvider;
         if (provider === "both") {
           if (apiIntegrationsCurrentData || apiIntegrationsHealthData) {
@@ -4871,7 +5015,9 @@
         } else if (provider === "anthropic") {
           if (data.quotas) {
             const container = document.getElementById("quota-grid-anthropic");
-            if (container && container.children.length === 0) {
+            const rendered = container ? [...container.querySelectorAll(".quota-card[data-quota]")].map((c) => c.dataset.quota).sort().join(",") : "";
+            const incoming = data.quotas.map((q) => q.name).sort().join(",");
+            if (container && (container.children.length === 0 || rendered !== incoming)) {
               renderAnthropicQuotaCards(data.quotas, "quota-grid-anthropic");
             }
             data.quotas.forEach((q) => updateAnthropicCard(q));
@@ -5454,7 +5600,7 @@
     }
     if (isAccountsOverviewMode(provider)) return;
     const requestProvider = provider;
-    const requestAccount = requestProvider === "codex" ? State.codexAccount : null;
+    const requestAccount = requestAccountFor(requestProvider);
     const requestRange = State.insightsRange;
     const requestSeq = (State.insightsRequestSeq || 0) + 1;
     State.insightsRequestSeq = requestSeq;
@@ -5471,7 +5617,7 @@
       const data = await res.json();
       if (State.insightsRequestSeq !== requestSeq) return;
       if (getCurrentProvider() !== requestProvider) return;
-      if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+      if (requestAccountChanged(requestProvider, requestAccount)) return;
       if (State.insightsRange !== requestRange) return;
       if (requestProvider === "both") {
         State.allProvidersInsights = data;
@@ -6054,22 +6200,31 @@
   function warnHistoryFailure(provider, range, reason, status) {
     console.warn("[onWatch] history fetch failed", { provider, range, status, reason });
   }
+  function requestAccountFor(provider) {
+    if (provider === "codex") return State.codexAccount;
+    if (provider === "anthropic") return State.anthropicAccount;
+    return null;
+  }
+  function requestAccountChanged(provider, account) {
+    if (provider !== "codex" && provider !== "anthropic") return false;
+    return requestAccountFor(provider) !== account;
+  }
   function chartAccountKey(provider) {
     if (provider === "codex") return State.codexAccount == null ? null : State.codexAccount;
+    if (provider === "anthropic") return State.anthropicAccount == null ? null : State.anthropicAccount;
     if (provider === "minimax") return State.minimaxAccount == null ? null : State.minimaxAccount;
     if (provider === "alibaba") return State.alibabaAccount == null ? null : State.alibabaAccount;
     return null;
   }
   function chartAccountLabel(provider) {
-    const id = chartAccountKey(provider);
-    if (id == null || id === "all") return id === "all" ? "All accounts" : "";
-    const list = provider === "codex" ? State.codexProfiles || [] : provider === "minimax" ? State.minimaxAccounts || [] : provider === "alibaba" ? State.alibabaAccounts || [] : [];
-    const match = list.find((item) => String(item.id) === String(id));
-    if (match) return match.name || match.accountName || `Account ${id}`;
-    return `Account ${id}`;
+    return chartAccountLabelFor(provider, chartAccountKey(provider));
   }
   function chartAccountLabelFor(provider, account) {
     if (account == null || account === "all") return account === "all" ? "All accounts" : "";
+    if (provider === "anthropic") {
+      const login = (State.anthropicAccounts || []).find((a) => String(a.accountId) === String(account));
+      return login && login.label || `Account ${account}`;
+    }
     const list = provider === "codex" ? State.codexProfiles || [] : provider === "minimax" ? State.minimaxAccounts || [] : provider === "alibaba" ? State.alibabaAccounts || [] : [];
     const match = list.find((item) => String(item.id) === String(account));
     if (match) return match.name || match.accountName || `Account ${account}`;
@@ -6119,7 +6274,7 @@
   function historyRequestIsCurrent(provider, account, range, seq) {
     if (State.historyRequestSeq !== seq) return false;
     if (getCurrentProvider() !== provider) return false;
-    if (provider === "codex" && State.codexAccount !== account) return false;
+    if (requestAccountChanged(provider, account)) return false;
     if (State.currentRange !== range) return false;
     return true;
   }
@@ -6199,7 +6354,7 @@
     }
     State.currentRange = range;
     const requestProvider = getCurrentProvider();
-    const requestAccount = requestProvider === "codex" ? State.codexAccount : null;
+    const requestAccount = requestAccountFor(requestProvider);
     const requestRange = range;
     const requestSeq = (State.historyRequestSeq || 0) + 1;
     State.historyRequestSeq = requestSeq;
@@ -7993,7 +8148,7 @@
   async function fetchCycles() {
     if (!shouldShowCyclesTable()) return;
     const requestProvider = getCurrentProvider();
-    const requestAccount = requestProvider === "codex" ? State.codexAccount : null;
+    const requestAccount = requestAccountFor(requestProvider);
     const requestRange = State.cyclesRange;
     const requestSeq = (State.cyclesRequestSeq || 0) + 1;
     State.cyclesRequestSeq = requestSeq;
@@ -8042,7 +8197,7 @@
     if (loggingHistoryProviders.has(provider)) {
       const rangeDays = Math.min(30, Math.max(1, Math.ceil(State.cyclesRange / (24 * 60 * 60 * 1e3))));
       const dynamicLimit = Math.min(5e4, rangeDays * 24 * 60);
-      const accountParam = provider === "codex" ? codexAccountParam() : provider === "minimax" ? minimaxAccountParam() : provider === "alibaba" ? alibabaAccountParam() : "";
+      const accountParam = provider === "codex" ? codexAccountParam() : provider === "minimax" ? minimaxAccountParam() : provider === "alibaba" ? alibabaAccountParam() : provider === "anthropic" ? anthropicAccountParam() : "";
       const url2 = `/api/logging-history?provider=${provider}&limit=${dynamicLimit}&range=${rangeDays}${accountParam}`;
       const dataKey = `${provider}${accountParam}`;
       try {
@@ -8051,7 +8206,7 @@
         const data = await res.json();
         if (State.cyclesRequestSeq !== requestSeq) return;
         if (getCurrentProvider() !== requestProvider) return;
-        if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+        if (requestAccountChanged(requestProvider, requestAccount)) return;
         if (State.cyclesRange !== requestRange) return;
         State.allCyclesData = (data.logs || []).map((log) => ({
           cycleId: log.id,
@@ -8070,7 +8225,7 @@
       } catch (err) {
         if (State.cyclesRequestSeq !== requestSeq) return;
         if (getCurrentProvider() !== requestProvider) return;
-        if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+        if (requestAccountChanged(requestProvider, requestAccount)) return;
         if (State.cyclesRange !== requestRange) return;
         if (State.cyclesDataKey !== dataKey) {
           State.allCyclesData = [];
@@ -8090,7 +8245,7 @@
       const data = await res.json();
       if (State.cyclesRequestSeq !== requestSeq) return;
       if (getCurrentProvider() !== requestProvider) return;
-      if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+      if (requestAccountChanged(requestProvider, requestAccount)) return;
       if (State.cyclesRange !== requestRange) return;
       State.allCyclesData = data.cycles || [];
       State.cyclesQuotaNames = data.quotaNames || [];
@@ -8413,7 +8568,7 @@
       return;
     }
     if (sessionsEl) sessionsEl.hidden = false;
-    const requestAccount = requestProvider === "codex" ? State.codexAccount : null;
+    const requestAccount = requestAccountFor(requestProvider);
     const requestSeq = (State.sessionsRequestSeq || 0) + 1;
     State.sessionsRequestSeq = requestSeq;
     try {
@@ -8422,7 +8577,7 @@
       const data = await res.json();
       if (State.sessionsRequestSeq !== requestSeq) return;
       if (getCurrentProvider() !== requestProvider) return;
-      if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+      if (requestAccountChanged(requestProvider, requestAccount)) return;
       const provider = requestProvider;
       if (provider === "both") {
         let merged = [];
@@ -9366,7 +9521,7 @@
     if (!shouldShowOverviewTable()) return;
     const provider = getCurrentProvider();
     const requestProvider = provider;
-    const requestAccount = requestProvider === "codex" ? State.codexAccount : null;
+    const requestAccount = requestAccountFor(requestProvider);
     const categories = getOverviewCategories();
     if (categories.length === 0) return;
     if (!categories.some((cat) => cat.groupBy === State.overviewGroupBy)) {
@@ -9425,7 +9580,7 @@
       const data = await res.json();
       if (State.overviewRequestSeq !== requestSeq) return;
       if (getCurrentProvider() !== requestProvider) return;
-      if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+      if (requestAccountChanged(requestProvider, requestAccount)) return;
       if (State.overviewGroupBy !== requestGroupBy) return;
       State.allOverviewData = data.cycles || [];
       State.overviewQuotaNames = data.quotaNames || [];
@@ -9851,6 +10006,7 @@
       fetchCurrent();
       fetchDeepInsights();
       fetchHistory();
+      if (getCurrentProvider() === "anthropic") loadAnthropicAccounts(true);
       if (shouldShowCyclesTable() && _lazyLoaded.has(".cycles-section")) fetchCycles();
       if (shouldShowOverviewTable() && _lazyLoaded.has(".cycle-overview-section")) fetchCycleOverview();
       if (shouldShowSessionsTable() && _lazyLoaded.has(".sessions-section")) fetchSessions();
@@ -12933,6 +13089,10 @@
       updateAlibabaAccountTabsVisibility();
     }
     initAlibabaAccountTabs();
+    if (getCurrentProvider() === "anthropic") {
+      await loadAnthropicAccounts();
+    }
+    initAnthropicAccountMenu();
     loadAPIIntegrationsPreferences();
     initTheme();
     initLayoutToggle();
