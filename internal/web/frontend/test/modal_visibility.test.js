@@ -104,6 +104,37 @@ describe('quota detail modal', () => {
     expect(document.activeElement).toBe(document.getElementById('opener'));
   });
 
+  it('returns focus to the re-rendered card when auto-refresh replaced the opener', () => {
+    const markup = '<article class="quota-card" data-quota="premium_requests" data-provider="copilot" tabindex="0">card</article>';
+    const grid = document.createElement('div');
+    grid.innerHTML = markup;
+    document.body.append(grid);
+    grid.firstElementChild.focus();
+    const modal = document.getElementById('detail-modal');
+    showDetailModal(modal);
+
+    // A refresh rebuilds the card grid while the modal is open.
+    grid.innerHTML = markup;
+    closeModal();
+
+    expect(document.activeElement).toBe(grid.firstElementChild);
+  });
+
+  it('matches the replaced opener on provider as well as quota', () => {
+    const grid = document.createElement('div');
+    grid.innerHTML = '<article data-quota="weekly" data-provider="codex" tabindex="0">codex</article>';
+    document.body.append(grid);
+    grid.firstElementChild.focus();
+    const modal = document.getElementById('detail-modal');
+    showDetailModal(modal);
+
+    grid.innerHTML = '<article data-quota="weekly" data-provider="anthropic" tabindex="0">anthropic</article>'
+      + '<article data-quota="weekly" data-provider="codex" tabindex="0">codex</article>';
+    closeModal();
+
+    expect(document.activeElement).toBe(grid.lastElementChild);
+  });
+
   it('leaves focus alone when asked to close a modal that is not open', () => {
     const other = document.createElement('button');
     document.body.append(other);
@@ -142,5 +173,17 @@ describe('provider settings modal', () => {
     expect(document.activeElement).toBe(field);
     closeProviderSettingsModal();
     expect(document.activeElement).toBe(document.getElementById('opener'));
+  });
+
+  it('pulls focus back into the dialog when a re-render removed the focused field', async () => {
+    const modal = document.getElementById('provider-settings-modal');
+    await openProviderSettingsModal('anthropic');
+    const field = modal.querySelector('#provider-settings-body select, #provider-settings-body input');
+    field.focus();
+
+    // The settings modal re-renders its body and shows itself again.
+    await openProviderSettingsModal('anthropic');
+
+    expect(document.activeElement).toBe(document.getElementById('provider-settings-close'));
   });
 });

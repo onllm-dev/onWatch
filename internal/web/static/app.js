@@ -1454,11 +1454,24 @@
     }
   }
   var detailModalReturnFocus = null;
+  var detailModalReturnSelector = "";
+  function detailModalOpenerSelector(el) {
+    const quota = el.getAttribute("data-quota");
+    if (quota === null) return "";
+    const attr = (name, value) => `[${name}="${value.replace(/["\\]/g, "\\$&")}"]`;
+    const provider = el.getAttribute("data-provider");
+    return attr("data-quota", quota) + (provider === null ? ":not([data-provider])" : attr("data-provider", provider));
+  }
   function showDetailModal(modal) {
     if (!modal) return;
-    if (!modal.hidden) return;
+    if (!modal.hidden) {
+      const closeBtn2 = modal.querySelector(".modal-close");
+      if (closeBtn2 && !modal.contains(document.activeElement)) closeBtn2.focus();
+      return;
+    }
     const active = document.activeElement;
     detailModalReturnFocus = active && active !== document.body && !modal.contains(active) ? active : null;
+    detailModalReturnSelector = detailModalReturnFocus ? detailModalOpenerSelector(detailModalReturnFocus) : "";
     modal.hidden = false;
     const closeBtn = modal.querySelector(".modal-close");
     if (closeBtn) closeBtn.focus();
@@ -1466,9 +1479,12 @@
   function hideDetailModal(modal) {
     if (!modal || modal.hidden) return;
     modal.hidden = true;
-    const returnTo = detailModalReturnFocus;
+    let returnTo = detailModalReturnFocus;
+    const selector = detailModalReturnSelector;
     detailModalReturnFocus = null;
-    if (returnTo && returnTo.isConnected && typeof returnTo.focus === "function") returnTo.focus();
+    detailModalReturnSelector = "";
+    if (returnTo && !returnTo.isConnected) returnTo = selector ? document.querySelector(selector) : null;
+    if (returnTo && typeof returnTo.focus === "function") returnTo.focus();
   }
   function openAnthropicModal(quotaName, providerOverride) {
     const key = `anth-${quotaName}`;
