@@ -98,7 +98,7 @@ func ReEncryptAllData(store interface {
 	}
 
 	// Re-encrypt SMTP password
-	if err := reEncryptSMTPPassword(store, oldKey, newKey); err != nil {
+	if err := reEncryptSMTPPassword(store, oldKey, deriveLegacyEncryptionKey(oldPasswordHash), newKey); err != nil {
 		errors["smtp"] = err.Error()
 	}
 
@@ -170,11 +170,24 @@ func decryptStoredSecret(value, key string) (string, error) {
 	return notify.Decrypt(value, key)
 }
 
-// reEncryptSMTPPassword re-encrypts the SMTP password when admin password changes.
+// deriveLegacyEncryptionKey returns the pre-salt key older releases derived
+// from the admin password hash. It matches cmd/onwatch's function of the same
+// name, which the notifier uses to read legacy-key SMTP password layers.
+func deriveLegacyEncryptionKey(passwordHash string) string {
+	if len(passwordHash) == 64 {
+		return passwordHash
+	}
+	h := sha256.Sum256([]byte(passwordHash))
+	return hex.EncodeToString(h[:])
+}
+
+// reEncryptSMTPPassword re-encrypts the SMTP password when admin password
+// changes. oldLegacyKey is the pre-salt key of the old admin password: layers
+// written with it are peeled too, since nothing can read them after re-keying.
 func reEncryptSMTPPassword(store interface {
 	GetSetting(key string) (string, error)
 	SetSetting(key, value string) error
-}, oldKey, newKey string) error {
+}, oldKey, oldLegacyKey, newKey string) error {
 	smtpJSON, err := store.GetSetting("smtp")
 	if err != nil || smtpJSON == "" {
 		return nil // No SMTP settings to re-encrypt
@@ -205,9 +218,13 @@ func reEncryptSMTPPassword(store interface {
 	plaintext, err := decryptStoredSecret(encryptedPass, oldKey)
 	if err == nil {
 		// Older releases also re-encrypted the stored value on every
-		// Settings save, so peel any further old-key layers before
-		// re-keying; they would be unreachable under the new key.
-		plaintext, _, _ = notify.DecryptSMTPPassword(plaintext, oldKey, "")
+		// Settings save, so peel any further old-key and old legacy-key
+		// layers before re-keying; they would be unreachable under the new key.
+		plaintext, _, _ = notify.DecryptSMTPPassword(plaintext, oldKey, oldLegacyKey)
+	} else if peeled, layers, _ := notify.DecryptSMTPPassword(encryptedPass, oldKey, oldLegacyKey); layers > 0 {
+		// The outer layer uses the old legacy key: the startup migration to
+		// the current key never ran or never persisted.
+		plaintext = peeled
 	} else {
 		// Unreadable with the old key: either already re-keyed by a previous
 		// (perhaps retried) password change, or never encrypted at all.

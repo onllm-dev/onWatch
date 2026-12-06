@@ -340,7 +340,7 @@ func TestReEncryptSMTPPassword_Branches(t *testing.T) {
 			store := newMemorySettingStore()
 			tc.setupStore(store)
 
-			err := reEncryptSMTPPassword(store, tc.oldKey, tc.newKey)
+			err := reEncryptSMTPPassword(store, tc.oldKey, "", tc.newKey)
 			if tc.wantErrSubstr == "" {
 				if err != nil {
 					t.Fatalf("reEncryptSMTPPassword() unexpected error = %v", err)
@@ -501,6 +501,62 @@ func TestReEncryptSMTPPassword_PeelsNestedOldKeyLayers(t *testing.T) {
 	plaintext, err := notify.Decrypt(ciphertext, newKey)
 	if err != nil || plaintext != "fake-nested-secret" {
 		t.Fatalf("re-keyed password should be one new-key layer over the plaintext, got %q (err %v)", plaintext, err)
+	}
+}
+
+// legacyKeyForTest derives the pre-salt key older releases used, the same way
+// cmd/onwatch's deriveLegacyEncryptionKey does, independently of the code under
+// test.
+func legacyKeyForTest(passwordHash string) string {
+	h := sha256.Sum256([]byte(passwordHash))
+	return hex.EncodeToString(h[:])
+}
+
+// A value that survived a failed startup heal can still carry an inner layer
+// written with the legacy (pre-salt) key of the old admin password. The admin
+// re-key must peel it too: once wrapped under the new key, the old legacy key
+// is gone and the password is unrecoverable.
+func TestReEncryptSMTPPassword_PeelsOldLegacyKeyLayers(t *testing.T) {
+	setTestEncryptionSalt(t, []byte("abcdefghijklmnop"))
+
+	oldKey := DeriveEncryptionKey("old-hash", nil)
+	newKey := DeriveEncryptionKey("new-hash", nil)
+	oldLegacyKey := legacyKeyForTest("old-hash")
+	if oldLegacyKey == oldKey {
+		t.Fatal("test setup: legacy and current keys must differ")
+	}
+
+	legacyInner, err := notify.Encrypt("fake-legacy-secret", oldLegacyKey)
+	if err != nil {
+		t.Fatalf("Encrypt() legacy error = %v", err)
+	}
+	currentOverLegacy, err := notify.Encrypt(legacyInner, oldKey)
+	if err != nil {
+		t.Fatalf("Encrypt() current error = %v", err)
+	}
+
+	for name, stored := range map[string]string{
+		"current over legacy": currentOverLegacy,
+		"bare legacy":         legacyInner,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newMemorySettingStore()
+			store.settings["smtp"] = `{"host":"smtp.example.com","password":"` + stored + `"}`
+
+			if errs := ReEncryptAllData(store, "old-hash", "new-hash"); len(errs) != 0 {
+				t.Fatalf("ReEncryptAllData() errors = %v, want none", errs)
+			}
+
+			var got map[string]any
+			if err := json.Unmarshal([]byte(store.settings["smtp"]), &got); err != nil {
+				t.Fatalf("failed to parse updated smtp setting: %v", err)
+			}
+			ciphertext, _ := got["password"].(string)
+			plaintext, err := notify.Decrypt(ciphertext, newKey)
+			if err != nil || plaintext != "fake-legacy-secret" {
+				t.Fatalf("re-keyed password should be one new-key layer over the plaintext, got %q (err %v)", plaintext, err)
+			}
+		})
 	}
 }
 
