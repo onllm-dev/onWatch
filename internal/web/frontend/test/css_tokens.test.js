@@ -3,7 +3,7 @@
 // fallback silently computes to the property's initial value, which is how the
 // notification center ended up with a transparent badge and unstyled text.
 // These tests keep every no-fallback reference defined, and pin the CSS behind
-// the hidden overlays and the filled-button contrast.
+// the card entrance, the hidden overlays and the filled-button contrast.
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -75,6 +75,24 @@ describe('custom properties', () => {
         .filter(([, refs]) => refs.length > 0),
     );
     expect(missing).toEqual({});
+  });
+});
+
+describe('card entrance', () => {
+  it('never leaves a card at opacity 0 outside the animation', () => {
+    for (const selector of ['.quota-card', '.account-overview-card']) {
+      expect(rule(selector)).not.toMatch(/opacity:\s*0/);
+    }
+    expect(css).toMatch(/\.quota-card,\s*\.account-overview-card\s*\{\s*animation:\s*cardEntrance\s[^;]*\bbackwards;/);
+  });
+
+  it('stops replaying once the first cards have entered', () => {
+    expect(css).toMatch(/\.cards-settled \.quota-card,\s*\.cards-settled \.account-overview-card\s*\{\s*animation:\s*none;/);
+  });
+
+  it('does not animate cards for reduced motion', () => {
+    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(reduced).toMatch(/\.quota-card, \.account-overview-card,[^{]*\{\s*opacity:\s*1;\s*animation:\s*none;/);
   });
 });
 

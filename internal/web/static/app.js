@@ -12928,4 +12928,35 @@
     }
     renderMistralConnection(data);
   }
+
+  // frontend/card-entrance.js
+  var CARD_ENTRANCE_SETTLE_AFTER_LAST_END_MS = 120;
+  var CARD_ENTRANCE_SETTLE_CAP_MS = 2e3;
+  function watchCardEntrance(doc) {
+    let settleTimer = null;
+    let capTimer = null;
+    function settle() {
+      clearTimeout(settleTimer);
+      clearTimeout(capTimer);
+      doc.documentElement.classList.add("cards-settled");
+      doc.removeEventListener("animationstart", onStart, true);
+      doc.removeEventListener("animationend", onEnd, true);
+    }
+    function onStart(e) {
+      if (e.animationName !== "cardEntrance") return;
+      if (capTimer === null) capTimer = setTimeout(settle, CARD_ENTRANCE_SETTLE_CAP_MS);
+      clearTimeout(settleTimer);
+    }
+    function onEnd(e) {
+      if (e.animationName !== "cardEntrance") return;
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(settle, CARD_ENTRANCE_SETTLE_AFTER_LAST_END_MS);
+    }
+    doc.addEventListener("animationstart", onStart, true);
+    doc.addEventListener("animationend", onEnd, true);
+  }
+  Object.assign(globalThis, { watchCardEntrance });
+  if (typeof document !== "undefined" && document.documentElement && document.documentElement.classList) {
+    watchCardEntrance(document);
+  }
 })();

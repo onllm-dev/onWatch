@@ -1029,8 +1029,6 @@ button, input, select { font-family: inherit; }
   box-shadow: var(--shadow-card);
   cursor: pointer;
   transition: transform var(--transition-base), box-shadow var(--transition-base), border-color var(--transition-base);
-  opacity: 0;
-  animation: cardEntrance 400ms ease forwards;
   position: relative;
   overflow: hidden;
 }
@@ -1044,6 +1042,16 @@ button, input, select { font-family: inherit; }
 }
 .quota-card:active { transform: translateY(0); }
 .quota-card.anthropic-card:hover { border-color: var(--accent-anthropic); }
+
+/* Card entrance, first appearance only. The cards' own style stays fully
+   opaque: the keyframes apply only while the animation runs (fill-mode
+   backwards covers the stagger delay), so a cancelled animation never leaves a
+   card at opacity 0. card-entrance.js marks <html> .cards-settled once the
+   first cards are in, and re-rendered cards then appear in place. */
+.quota-card,
+.account-overview-card { animation: cardEntrance 400ms ease backwards; }
+.cards-settled .quota-card,
+.cards-settled .account-overview-card { animation: none; }
 
 @keyframes cardEntrance {
   from { opacity: 0; transform: translateY(10px); }
@@ -3922,8 +3930,6 @@ body.accounts-overview-mode #sessions-section {
   position: relative;
   overflow: hidden;
   transition: transform var(--transition-base), box-shadow var(--transition-base), border-color var(--transition-base);
-  opacity: 0;
-  animation: cardEntrance 400ms ease forwards;
 }
 
 .account-overview-card:hover {
@@ -4501,7 +4507,7 @@ body.accounts-overview-mode #sessions-section {
     transition-duration: 0.01ms !important;
   }
   .progress-fill { transition: none; }
-  .quota-card, .insights-panel, .chart-section, .cycle-overview-section, .cycles-section, .sessions-section {
+  .quota-card, .account-overview-card, .insights-panel, .chart-section, .cycle-overview-section, .cycles-section, .sessions-section {
     opacity: 1;
     animation: none;
   }
