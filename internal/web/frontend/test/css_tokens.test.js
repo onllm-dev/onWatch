@@ -78,6 +78,42 @@ describe('custom properties', () => {
   });
 });
 
+describe('aliased notification tokens', () => {
+  const light = themeBlock(':root');
+  const dark = themeBlock('[data-theme="dark"]');
+
+  // The theme hex behind an alias such as `--surface-hover: var(--surface-page)`.
+  function aliasValue(alias, block) {
+    const target = light.match(new RegExp(`${alias}:\\s*var\\((--[A-Za-z0-9_-]+)\\)`));
+    expect(target, `${alias} should alias a theme token`).toBeTruthy();
+    return tokenValue(block, target[1]) || tokenValue(light, target[1]);
+  }
+
+  // Notification items sit on the dropdown, which is --surface-card.
+  it('gives a notification item a hover that is visible in both themes', () => {
+    expect(rule('.notification-dropdown')).toMatch(/background:\s*var\(--surface-card\)/);
+    expect(rule('.notification-item:hover')).toMatch(/background:\s*var\(--surface-hover\)/);
+    for (const block of [light, dark]) {
+      expect(contrast(aliasValue('--surface-hover', block), tokenValue(block, '--surface-card'))).toBeGreaterThanOrEqual(1.1);
+    }
+  });
+
+  it('draws the warning icon at 3:1 or more (non-text minimum) in both themes', () => {
+    expect(rule('.notification-icon.warning')).toMatch(/color:\s*var\(--accent-amber\)/);
+    for (const block of [light, dark]) {
+      expect(contrast(aliasValue('--accent-amber', block), tokenValue(block, '--surface-card'))).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe('account picker beside the page title', () => {
+  it('drops the header offset and divider inside the welcome banner', () => {
+    expect(rule('.codex-profile-dropdown')).toMatch(/margin-left:\s*8px/);
+    expect(rule('.welcome-banner .codex-profile-dropdown')).toMatch(/margin-left:\s*0;/);
+    expect(rule('.welcome-banner .codex-profile-dropdown::before')).toMatch(/content:\s*none;/);
+  });
+});
+
 describe('card entrance', () => {
   it('never leaves a card at opacity 0 outside the animation', () => {
     for (const selector of ['.quota-card', '.account-overview-card']) {
@@ -130,6 +166,15 @@ describe('filled accent controls', () => {
     const coral = rule('.footer-update-btn').match(/var\(--accent-coral, (#[0-9A-Fa-f]{6})\)/)[1];
     expect(contrast(onAccent, coral)).toBeGreaterThanOrEqual(4.5);
     expect(rule('.footer-update-btn')).toMatch(/color:\s*var\(--text-on-accent\)/);
+  });
+
+  it('states the ratios it actually computes to in the token comment', () => {
+    const coral = rule('.footer-update-btn').match(/var\(--accent-coral, (#[0-9A-Fa-f]{6})\)/)[1];
+    const actual = [tokenValue(dark, '--accent-teal'), tokenValue(light, '--accent-teal'), coral]
+      .map((bg) => `${contrast(onAccent, bg).toFixed(1)}:1`);
+    const comment = light.slice(0, light.indexOf('--text-on-accent:'));
+    const stated = comment.slice(comment.lastIndexOf('/*')).match(/\((\d+\.\d:1), (\d+\.\d:1), (\d+\.\d:1)\)/);
+    expect(stated && stated.slice(1)).toEqual(actual);
   });
 
   it('uses that foreground on every filled teal control', () => {

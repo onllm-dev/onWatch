@@ -109,11 +109,15 @@
      itself; data-theme sits on <html> (this same element), so one definition
      resolves to the right value in both light and dark. */
   --accent-red: var(--status-danger);
-  --accent-amber: var(--accent-peach);
+  /* Icon color: the -text shade clears 3:1 on the card in both themes (the
+     plain peach is 2.1:1 on white). */
+  --accent-amber: var(--accent-peach-text);
   --accent-amber-muted: var(--accent-peach-muted);
   --border-subtle: var(--border-light);
   --surface-elevated: var(--surface-raised);
-  --surface-hover: var(--surface-card-alt);
+  /* Hover on the card-colored notification menu: page is 1.12:1 off the card
+     in both themes, where card-alt is 1.06:1 in light and inset 1.04:1 in dark. */
+  --surface-hover: var(--surface-page);
   --bg-primary: var(--surface-page);
   --on-surface: var(--text-primary);
   --on-surface-variant: var(--text-secondary);
@@ -125,7 +129,7 @@
 
   /* Foreground for filled accent controls. White fails WCAG AA on both theme
      teals (2.5:1 dark, 3.7:1 light) and on coral (3.1:1); this near-black
-     clears 4.5:1 on each (7.5:1, 5.0:1, 5.7:1). */
+     clears 4.5:1 on each (7.5:1, 5.0:1, 6.0:1). */
   --text-on-accent: #0B1220;
 }
 
@@ -3726,6 +3730,16 @@ select.settings-input {
   bottom: 4px;
   width: 1px;
   background: var(--border-default);
+}
+
+/* Beside the page title the banner's gap does the spacing, and a divider would
+   hang at the start of the line when the picker wraps. */
+.welcome-banner .codex-profile-dropdown {
+  margin-left: 0;
+}
+
+.welcome-banner .codex-profile-dropdown::before {
+  content: none;
 }
 
 .codex-profile-trigger {
