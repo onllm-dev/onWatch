@@ -1,0 +1,64 @@
+"""Screenshot the dashboard for design review (driven by TestDashboardUIPreview).
+
+usage: ui_preview.py <base-url> <session-token> <out-dir>
+
+Every request that is not to the loopback test server is aborted, so the page
+must render with no third-party assets.
+"""
+import os
+import sys
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+base, token, out = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(out, exist_ok=True)
+host = urlparse(base).hostname
+pages = (os.environ.get("ONWATCH_UI_PREVIEW_PAGES") or "anthropic,codex,both").split(",")
+viewports = {"desktop": (1440, 900), "wide": (1920, 1080), "phone": (390, 844)}
+blocked = []
+
+
+def guard(route):
+    if urlparse(route.request.url).hostname == host:
+        route.continue_()
+    else:
+        blocked.append(route.request.url)
+        route.abort()
+
+
+with sync_playwright() as p:
+    # ONWATCH_UI_PREVIEW_BROWSER: a Chromium/headless-shell binary, used when
+    # the Playwright-managed one is missing or a different build.
+    exe = os.environ.get("ONWATCH_UI_PREVIEW_BROWSER") or None
+    browser = p.chromium.launch(executable_path=exe)
+    for theme in ("light", "dark"):
+        for vp_name, (w, h) in viewports.items():
+            ctx = browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=1)
+            ctx.add_cookies([{"name": "onwatch_session", "value": token, "url": base}])
+            ctx.add_init_script(f"localStorage.setItem('onwatch-theme', '{theme}');")
+            ctx.route("**/*", guard)
+            page = ctx.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: m.type == "error" and errors.append("console: " + m.text))
+            page.on("response", lambda r: r.status >= 400 and errors.append(f"HTTP {r.status} {r.url}"))
+            for provider in pages:
+                page.goto(f"{base}/?provider={provider}", wait_until="networkidle")
+                page.wait_for_timeout(int(os.environ.get('ONWATCH_UI_PREVIEW_WAIT_MS') or 2500))
+                name = f"{provider}-{vp_name}-{theme}.png"
+                page.screenshot(path=os.path.join(out, name), full_page=True)
+                print("saved", name)
+            # The provider switcher, open, on the first page.
+            page.goto(f"{base}/?provider={pages[0]}", wait_until="networkidle")
+            trigger = page.locator("#provider-switcher-trigger")
+            if trigger.count():
+                trigger.click()
+                page.wait_for_timeout(300)
+                page.screenshot(path=os.path.join(out, f"switcher-{vp_name}-{theme}.png"))
+            for e in errors:
+                print("PAGE ERROR", vp_name, theme, e)
+            ctx.close()
+    browser.close()
+for u in sorted(set(blocked)):
+    print("BLOCKED", u)
