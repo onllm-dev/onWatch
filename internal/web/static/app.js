@@ -216,6 +216,8 @@
     renderCodexQuotaCards,
     renderCyclesTable,
     renderOverviewTable,
+    scrollActiveProviderTabIntoView,
+    setupProviderSelector,
     showDetailModal,
     windowQuotaSampleHTML
   });
@@ -9538,6 +9540,23 @@
       });
     }
   }
+  function updateProviderTabOverflow(tabs) {
+    if (!tabs) return;
+    const maxScroll = tabs.scrollWidth - tabs.clientWidth;
+    const canScrollLeft = tabs.scrollLeft > 1;
+    const canScrollRight = maxScroll > 1 && tabs.scrollLeft < maxScroll - 1;
+    tabs.classList.toggle("can-scroll-left", canScrollLeft);
+    tabs.classList.toggle("can-scroll-right", canScrollRight);
+  }
+  function scrollActiveProviderTabIntoView(tabs) {
+    tabs = tabs || document.getElementById("provider-tabs");
+    if (!tabs) return;
+    const active = tabs.querySelector(".provider-tab.active");
+    if (active && typeof active.scrollIntoView === "function") {
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    updateProviderTabOverflow(tabs);
+  }
   function setupProviderSelector() {
     const tabs = document.getElementById("provider-tabs");
     if (!tabs) return;
@@ -9548,6 +9567,18 @@
         window.location.href = `${BASE_PATH}/?provider=${provider}`;
       });
     });
+    scrollActiveProviderTabIntoView(tabs);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => scrollActiveProviderTabIntoView(tabs)).catch(() => {
+      });
+    }
+    const refreshOverflow = () => updateProviderTabOverflow(tabs);
+    tabs.addEventListener("scroll", refreshOverflow, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(refreshOverflow).observe(tabs);
+    } else {
+      window.addEventListener("resize", refreshOverflow);
+    }
   }
   function setupHeaderActions() {
     const scrollBtn = document.getElementById("scroll-top");

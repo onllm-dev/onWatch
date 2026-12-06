@@ -340,6 +340,20 @@ button, input, select { font-family: inherit; }
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
+  /* Edge fades are toggled from JS by updateProviderTabOverflow() so a row that
+     fits shows no affordance and a scrollable row hints at the hidden tabs. */
+}
+.provider-tabs.can-scroll-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
+}
+.provider-tabs.can-scroll-right {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, #000 24px, #000 100%);
+  mask-image: linear-gradient(to left, transparent 0, #000 24px, #000 100%);
+}
+.provider-tabs.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
 }
 .provider-tab {
   display: inline-flex;
@@ -409,10 +423,6 @@ button, input, select { font-family: inherit; }
 }
 
 .notification-center {
-  flex-shrink: 0;
-}
-
-.codex-profile-dropdown {
   flex-shrink: 0;
 }
 
@@ -573,6 +583,11 @@ button, input, select { font-family: inherit; }
 /* Welcome banner */
 .welcome-banner {
   margin-bottom: 20px;
+  /* Title plus the account picker (Codex, MiniMax, Alibaba) when one is shown. */
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 .welcome-title {
   font-size: 26px;
@@ -2560,7 +2575,9 @@ button, input, select { font-family: inherit; }
   .welcome-title { font-size: 22px; }
   .both-view { grid-template-columns: 1fr; gap: 16px; }
   .chart-container.both-charts { grid-template-columns: 1fr; }
-  .provider-tabs { margin-left: 0; }
+  /* The tabs take their own full-width, single scrollable row under the
+     brand and controls instead of being squeezed beside them. */
+  .provider-tabs { margin-left: 0; flex: 1 1 100%; max-width: 100%; order: 1; }
   .provider-tab { padding: 5px 12px; font-size: 12px; }
 }
 
@@ -2593,7 +2610,6 @@ button, input, select { font-family: inherit; }
   .session-detail-grid { grid-template-columns: 1fr; }
   .last-updated { font-size: 11px; }
   .welcome-title { font-size: 20px; }
-  .codex-profile-menu { left: auto; right: 0; }
 }
 
 /* ═══════════════════════════════════════════

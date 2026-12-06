@@ -244,6 +244,8 @@ Object.assign(globalThis, {
   renderCodexQuotaCards,
   renderCyclesTable,
   renderOverviewTable,
+  scrollActiveProviderTabIntoView,
+  setupProviderSelector,
   showDetailModal,
   windowQuotaSampleHTML,
 });
@@ -11157,6 +11159,25 @@ function setupTableControls() {
   }
 }
 
+function updateProviderTabOverflow(tabs) {
+  if (!tabs) return;
+  const maxScroll = tabs.scrollWidth - tabs.clientWidth;
+  const canScrollLeft = tabs.scrollLeft > 1;
+  const canScrollRight = maxScroll > 1 && tabs.scrollLeft < maxScroll - 1;
+  tabs.classList.toggle('can-scroll-left', canScrollLeft);
+  tabs.classList.toggle('can-scroll-right', canScrollRight);
+}
+
+function scrollActiveProviderTabIntoView(tabs) {
+  tabs = tabs || document.getElementById('provider-tabs');
+  if (!tabs) return;
+  const active = tabs.querySelector('.provider-tab.active');
+  if (active && typeof active.scrollIntoView === 'function') {
+    active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  updateProviderTabOverflow(tabs);
+}
+
 function setupProviderSelector() {
   const tabs = document.getElementById('provider-tabs');
   if (!tabs) return;
@@ -11167,6 +11188,21 @@ function setupProviderSelector() {
       window.location.href = `${BASE_PATH}/?provider=${provider}`;
     });
   });
+  // The active tab is server-rendered on load; make sure it is visible even when
+  // a long provider list pushes it off the scrollable row. Web fonts change the
+  // tab widths, so do it again once they are in.
+  scrollActiveProviderTabIntoView(tabs);
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => scrollActiveProviderTabIntoView(tabs)).catch(() => {});
+  }
+  // Keep the edge fades in step with scrolling and with the row's width.
+  const refreshOverflow = () => updateProviderTabOverflow(tabs);
+  tabs.addEventListener('scroll', refreshOverflow, { passive: true });
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(refreshOverflow).observe(tabs);
+  } else {
+    window.addEventListener('resize', refreshOverflow);
+  }
 }
 
 function setupHeaderActions() {
