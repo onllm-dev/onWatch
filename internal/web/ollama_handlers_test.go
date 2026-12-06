@@ -412,7 +412,7 @@ func TestOllamaCurrentPlanSwitchAndUsageRange(t *testing.T) {
 			t.Fatalf("insights mislabel historical cost as extra: %#v", insights.Stats)
 		}
 		if stat.Label == "example" {
-			foundModel = stat.Value == "8 req" && stat.Sublabel == "Last 7 days · $3.00"
+			foundModel = stat.Value == "8 req" && stat.Sublabel == "Last 7 days - $3.00"
 		}
 	}
 	if !foundModel || !foundPurchased {

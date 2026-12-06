@@ -581,7 +581,7 @@ func (h *Handler) buildOllamaInsights(hidden map[string]bool, _ time.Duration) o
 		}
 		if m.Cost > 0 {
 			if sub != "" {
-				sub += " · "
+				sub += " - "
 			}
 			sub += fmt.Sprintf("$%.2f", m.Cost)
 		}
