@@ -4857,12 +4857,10 @@ body.accounts-overview-mode #sessions-section {
   border-radius: var(--radius-sm);
 }
 .insights-cards .insight-card.severity-warning {
-  background: color-mix(in srgb, var(--status-warning) 9%, transparent);
-  box-shadow: inset 3px 0 0 var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning) 10%, transparent);
 }
 .insights-cards .insight-card.severity-negative {
-  background: color-mix(in srgb, var(--status-danger) 9%, transparent);
-  box-shadow: inset 3px 0 0 var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 10%, transparent);
 }
 
 /* Navigation links are controls, not prose links. */
