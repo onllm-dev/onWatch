@@ -35,7 +35,7 @@ func assertNoConsumeReferences(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "vendor", "node_modules", "result":
+			case ".git", ".claude", "vendor", "node_modules", "result":
 				return filepath.SkipDir
 			}
 			return nil
