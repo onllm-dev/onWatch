@@ -230,13 +230,21 @@ const State = {
 Object.assign(globalThis, {
   State,
   accountOverviewCardHTML,
+  closeModal,
+  closeProviderSettingsModal,
   fetchCodexUsage,
   fetchHistory,
+  hideDetailModal,
+  initNotificationCenter,
+  openAntigravityModal,
+  openCopilotModal,
+  openProviderSettingsModal,
   renderAllProvidersView,
   renderCodexAccountSections,
   renderCodexQuotaCards,
   renderCyclesTable,
   renderOverviewTable,
+  showDetailModal,
   windowQuotaSampleHTML,
 });
 
@@ -1721,6 +1729,33 @@ function updateAnthropicCard(quota) {
   }
 }
 
+// Shared quota/settings modal open/close. Every .modal-overlay keys its
+// visibility off the [hidden] attribute (style.css shows
+// .modal-overlay:not([hidden])), so the attribute is the single source of truth:
+// an opener that only adds a class leaves the overlay invisible. Opening moves
+// focus to the close button and closing hands it back to the opener.
+let detailModalReturnFocus = null;
+
+function showDetailModal(modal) {
+  if (!modal) return;
+  // Re-opening an open modal (the settings modal re-renders itself this way)
+  // must not steal focus from the control the user is on.
+  if (!modal.hidden) return;
+  const active = document.activeElement;
+  detailModalReturnFocus = active && active !== document.body && !modal.contains(active) ? active : null;
+  modal.hidden = false;
+  const closeBtn = modal.querySelector('.modal-close');
+  if (closeBtn) closeBtn.focus();
+}
+
+function hideDetailModal(modal) {
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  const returnTo = detailModalReturnFocus;
+  detailModalReturnFocus = null;
+  if (returnTo && returnTo.isConnected && typeof returnTo.focus === 'function') returnTo.focus();
+}
+
 // Anthropic quota detail modal
 function openAnthropicModal(quotaName, providerOverride) {
   const key = `anth-${quotaName}`;
@@ -1772,8 +1807,7 @@ function openAnthropicModal(quotaName, providerOverride) {
     </div>
   `;
 
-  modal.hidden = false;
-  document.getElementById('modal-close').focus();
+  showDetailModal(modal);
 
   // Load chart and cycles for this Anthropic quota
   loadAnthropicModalChart(quotaName);
@@ -2169,9 +2203,7 @@ function openCopilotModal(quotaName, providerOverride) {
     </table>
   `;
 
-  modal.classList.add('open');
-  document.body.classList.add('modal-open');
-  modal.querySelector('.modal-close')?.focus();
+  showDetailModal(modal);
 
   loadCopilotModalChart(quotaName);
   loadCopilotModalCycles(quotaName);
@@ -2839,9 +2871,7 @@ function openAntigravityModal(groupKey, providerOverride) {
     </table>
   `;
 
-  modal.classList.add('open');
-  document.body.classList.add('modal-open');
-  modal.querySelector('.modal-close')?.focus();
+  showDetailModal(modal);
 
   loadAntigravityModalChart(groupKey);
   loadAntigravityModalCycles(groupKey);
@@ -3329,8 +3359,7 @@ function openCodexModal(quotaName, providerOverride) {
     </div>
   `;
 
-  modal.hidden = false;
-  document.getElementById('modal-close').focus();
+  showDetailModal(modal);
 
   loadCodexModalChart(quotaName);
   loadCodexModalCycles(quotaName);
@@ -10399,9 +10428,7 @@ function openModal(quotaType, providerOverride) {
     </div>
   `;
 
-  modal.hidden = false;
-  // Trap focus: focus the close button
-  document.getElementById('modal-close').focus();
+  showDetailModal(modal);
 
   // Fetch modal-specific data (use effectiveProvider to avoid "both" API responses)
   loadModalChart(quotaType, effectiveProvider);
@@ -10539,8 +10566,8 @@ async function loadModalCycles(quotaType, effectiveProvider) {
 
 function closeModal() {
   const modal = document.getElementById('detail-modal');
-  if (!modal) return;
-  modal.hidden = true;
+  if (!modal || modal.hidden) return;
+  hideDetailModal(modal);
   // Destroy modal chart to free memory
   if (State.modalChart) {
     State.modalChart.destroy();
@@ -13390,12 +13417,11 @@ async function openProviderSettingsModal(providerKey) {
 
   // Store which provider is being edited
   modal.dataset.providerKey = providerKey;
-  modal.hidden = false;
+  showDetailModal(modal);
 }
 
 function closeProviderSettingsModal() {
-  const modal = document.getElementById('provider-settings-modal');
-  if (modal) modal.hidden = true;
+  hideDetailModal(document.getElementById('provider-settings-modal'));
 }
 
 async function saveProviderSettings() {

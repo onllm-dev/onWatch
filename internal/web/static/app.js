@@ -202,13 +202,21 @@
   Object.assign(globalThis, {
     State,
     accountOverviewCardHTML,
+    closeModal,
+    closeProviderSettingsModal,
     fetchCodexUsage,
     fetchHistory,
+    hideDetailModal,
+    initNotificationCenter,
+    openAntigravityModal,
+    openCopilotModal,
+    openProviderSettingsModal,
     renderAllProvidersView,
     renderCodexAccountSections,
     renderCodexQuotaCards,
     renderCyclesTable,
     renderOverviewTable,
+    showDetailModal,
     windowQuotaSampleHTML
   });
   function loadHiddenQuotas() {
@@ -1443,6 +1451,23 @@
       }
     }
   }
+  var detailModalReturnFocus = null;
+  function showDetailModal(modal) {
+    if (!modal) return;
+    if (!modal.hidden) return;
+    const active = document.activeElement;
+    detailModalReturnFocus = active && active !== document.body && !modal.contains(active) ? active : null;
+    modal.hidden = false;
+    const closeBtn = modal.querySelector(".modal-close");
+    if (closeBtn) closeBtn.focus();
+  }
+  function hideDetailModal(modal) {
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    const returnTo = detailModalReturnFocus;
+    detailModalReturnFocus = null;
+    if (returnTo && returnTo.isConnected && typeof returnTo.focus === "function") returnTo.focus();
+  }
   function openAnthropicModal(quotaName, providerOverride) {
     const key = `anth-${quotaName}`;
     const data = State.currentQuotas[key];
@@ -1488,8 +1513,7 @@
       </table>
     </div>
   `;
-    modal.hidden = false;
-    document.getElementById("modal-close").focus();
+    showDetailModal(modal);
     loadAnthropicModalChart(quotaName);
     loadAnthropicModalCycles(quotaName);
   }
@@ -1857,9 +1881,7 @@
       <tbody id="modal-cycles-tbody"><tr><td colspan="4">Loading...</td></tr></tbody>
     </table>
   `;
-    modal.classList.add("open");
-    document.body.classList.add("modal-open");
-    modal.querySelector(".modal-close")?.focus();
+    showDetailModal(modal);
     loadCopilotModalChart(quotaName);
     loadCopilotModalCycles(quotaName);
   }
@@ -2450,9 +2472,7 @@
       <tbody id="modal-cycles-tbody"><tr><td colspan="4">Loading...</td></tr></tbody>
     </table>
   `;
-    modal.classList.add("open");
-    document.body.classList.add("modal-open");
-    modal.querySelector(".modal-close")?.focus();
+    showDetailModal(modal);
     loadAntigravityModalChart(groupKey);
     loadAntigravityModalCycles(groupKey);
   }
@@ -2870,8 +2890,7 @@
       </table>
     </div>
   `;
-    modal.hidden = false;
-    document.getElementById("modal-close").focus();
+    showDetailModal(modal);
     loadCodexModalChart(quotaName);
     loadCodexModalCycles(quotaName);
   }
@@ -8880,8 +8899,7 @@
       </table>
     </div>
   `;
-    modal.hidden = false;
-    document.getElementById("modal-close").focus();
+    showDetailModal(modal);
     loadModalChart(quotaType, effectiveProvider);
     loadModalCycles(quotaType, effectiveProvider);
   }
@@ -8998,8 +9016,8 @@
   }
   function closeModal() {
     const modal = document.getElementById("detail-modal");
-    if (!modal) return;
-    modal.hidden = true;
+    if (!modal || modal.hidden) return;
+    hideDetailModal(modal);
     if (State.modalChart) {
       State.modalChart.destroy();
       State.modalChart = null;
@@ -11575,11 +11593,10 @@
       bodyEl.innerHTML = intro + buildFieldsHTML();
     }
     modal.dataset.providerKey = providerKey;
-    modal.hidden = false;
+    showDetailModal(modal);
   }
   function closeProviderSettingsModal() {
-    const modal = document.getElementById("provider-settings-modal");
-    if (modal) modal.hidden = true;
+    hideDetailModal(document.getElementById("provider-settings-modal"));
   }
   async function saveProviderSettings() {
     const modal = document.getElementById("provider-settings-modal");

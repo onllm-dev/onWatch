@@ -2,8 +2,8 @@
 // legacy.js and the templates write. A var(--x) with no definition and no
 // fallback silently computes to the property's initial value, which is how the
 // notification center ended up with a transparent badge and unstyled text.
-// These tests keep every no-fallback reference defined, and pin the contrast
-// of the filled buttons.
+// These tests keep every no-fallback reference defined, and pin the CSS behind
+// the hidden overlays and the filled-button contrast.
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -75,6 +75,23 @@ describe('custom properties', () => {
         .filter(([, refs]) => refs.length > 0),
     );
     expect(missing).toEqual({});
+  });
+});
+
+describe('hidden overlays and menus', () => {
+  it('takes a closed modal overlay out of the accessibility tree, and shows an open one at once', () => {
+    expect(rule('.modal-overlay')).toMatch(/visibility:\s*hidden/);
+    // The flip to hidden waits for the fade; the flip to visible does not, or
+    // focus() on the close button would land on a still-hidden element.
+    expect(rule('.modal-overlay')).toMatch(/visibility 0s linear 200ms/);
+    expect(rule('.modal-overlay:not([hidden])')).toMatch(/visibility:\s*visible/);
+    expect(rule('.modal-overlay:not([hidden])')).toMatch(/visibility 0s;/);
+  });
+
+  it('hides a closed notification menu from the accessibility tree', () => {
+    expect(rule('.notification-dropdown')).toMatch(/visibility:\s*hidden/);
+    expect(rule('.notification-dropdown')).toMatch(/visibility 0s linear 150ms/);
+    expect(rule('.notification-dropdown.visible')).toMatch(/visibility:\s*visible/);
   });
 });
 

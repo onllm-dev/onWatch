@@ -2118,9 +2118,19 @@ button, input, select { font-family: inherit; }
   justify-content: center;
   padding: 24px;
   opacity: 0;
-  transition: opacity var(--transition-base);
+  /* display:flex above wins over the [hidden] UA rule, so visibility is what
+     takes a closed overlay out of the accessibility tree and the tab order
+     (position:fixed already keeps it out of the flow). Closing delays the flip
+     to hidden until the 200ms fade (--transition-base) ends; opening flips to
+     visible at once, so the close button can take focus straight away. */
+  visibility: hidden;
+  transition: opacity var(--transition-base), visibility 0s linear 200ms;
 }
-.modal-overlay:not([hidden]) { opacity: 1; }
+.modal-overlay:not([hidden]) {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--transition-base), visibility 0s;
+}
 .modal-overlay[hidden] { pointer-events: none; }
 
 .modal-content {
@@ -4090,18 +4100,22 @@ body.accounts-overview-mode #sessions-section {
   box-shadow: var(--shadow-lg);
   z-index: 1000;
   overflow: hidden;
-  /* Animation */
+  /* Animation. visibility hides the closed menu from the a11y tree and the tab
+     order; closing delays it until the 150ms fade ends, opening shows it at once. */
   opacity: 0;
+  visibility: hidden;
   transform: translateY(-8px) scale(0.95);
   transform-origin: top right;
-  transition: opacity 150ms ease-out, transform 150ms ease-out;
+  transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s linear 150ms;
   pointer-events: none;
 }
 
 .notification-dropdown.visible {
   opacity: 1;
+  visibility: visible;
   transform: translateY(0) scale(1);
   pointer-events: auto;
+  transition: opacity 150ms ease-out, transform 150ms ease-out, visibility 0s;
 }
 
 .notification-header {
