@@ -45,10 +45,43 @@ with sync_playwright() as p:
             page.on("response", lambda r: r.status >= 400 and errors.append(f"HTTP {r.status} {r.url}"))
             for provider in pages:
                 page.goto(f"{base}/?provider={provider}", wait_until="networkidle")
+                # History sections load when scrolled into view.
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                page.wait_for_timeout(800)
+                page.evaluate("window.scrollTo(0, 0)")
                 page.wait_for_timeout(int(os.environ.get('ONWATCH_UI_PREVIEW_WAIT_MS') or 2500))
                 name = f"{provider}-{vp_name}-{theme}.png"
                 page.screenshot(path=os.path.join(out, name), full_page=True)
                 print("saved", name)
+            # The Anthropic account picker, when there are two logins.
+            if "anthropic" in pages:
+                page.goto(f"{base}/?provider=anthropic", wait_until="networkidle")
+                picker = page.locator("#anthropic-profile-trigger")
+                if picker.is_visible():
+                    picker.click()
+                    page.wait_for_timeout(200)
+                    page.screenshot(path=os.path.join(out, f"anthropic-picker-{vp_name}-{theme}.png"))
+                    page.locator("#anthropic-profile-menu [role=option]").last.click()
+                    page.wait_for_timeout(2500)
+                    print("after switch:", vp_name, theme, page.evaluate(
+                        "() => { const c = document.getElementById('usage-chart'); const ch = window.Chart && Chart.getChart(c);"
+                        " return { account: State.anthropicAccount, datasets: ch ? ch.data.datasets.map(d => [d.label, d.data.length,"
+                        " d.data.length ? d.data[0] : null, d.data.length ? d.data[d.data.length - 1] : null]) : -1,"
+                        " canvas: c ? [c.width, c.height, getComputedStyle(c).display] : null,"
+                        " cards: [...document.querySelectorAll('#quota-grid-anthropic .quota-card')].map(e => e.dataset.quota) }; }"))
+                    # Viewport first: a full-page capture resizes the page, and the
+                    # chart is still animating that resize for a moment after.
+                    page.screenshot(path=os.path.join(out, f"anthropic-second-login-viewport-{vp_name}-{theme}.png"))
+                    page.screenshot(path=os.path.join(out, f"anthropic-second-login-{vp_name}-{theme}.png"), full_page=True)
+                    # Back to the first login from the keyboard alone.
+                    picker.focus()
+                    page.keyboard.press("Enter")
+                    page.keyboard.press("Home")
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(1500)
+                    print("keyboard switch back:", vp_name, theme, page.evaluate(
+                        "() => ({ account: State.anthropicAccount, focused: document.activeElement && document.activeElement.id,"
+                        " label: document.getElementById('anthropic-profile-label').textContent })"))
             # The provider switcher, open, on the first page.
             page.goto(f"{base}/?provider={pages[0]}", wait_until="networkidle")
             trigger = page.locator("#provider-switcher-trigger")

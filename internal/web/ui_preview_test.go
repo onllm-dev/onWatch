@@ -46,6 +46,7 @@ func TestDashboardUIPreview(t *testing.T) {
 	anthropicTracker := tracker.NewAnthropicTracker(db, logger)
 	codexTracker := tracker.NewCodexTracker(db, logger)
 	seedPreviewAnthropic(t, db, anthropicTracker)
+	seedPreviewAnthropicSecondLogin(t, db, logger)
 	seedPreviewCodex(t, db, codexTracker)
 
 	cfg := &config.Config{
@@ -147,6 +148,42 @@ func seedPreviewCodex(t *testing.T, db *store.Store, tr *tracker.CodexTracker) {
 			{Name: "seven_day", Utilization: weekly, ResetsAt: &weekReset},
 		}}
 		if _, err := db.InsertCodexSnapshot(snap); err != nil {
+			t.Fatal(err)
+		}
+		if err := tr.Process(snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A second Claude login (an orca profile on a Max plan) with its own windows
+// and the Max-only Weekly Fable quota, so the account picker has two entries.
+func seedPreviewAnthropicSecondLogin(t *testing.T, db *store.Store, logger *slog.Logger) {
+	t.Helper()
+	if _, err := db.EnsureAnthropicAccount("preview-uuid-pro", "Ann (Pro)", true); err != nil {
+		t.Fatal(err)
+	}
+	maxID, err := db.EnsureAnthropicAccount("preview-uuid-max", "Ann (Max 5x)", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tracker.NewAnthropicTrackerForAccount(db, logger, maxID)
+	now := time.Now().UTC().Truncate(time.Minute)
+	start := now.Add(-2 * 24 * time.Hour)
+	weekReset := now.Add(5 * 24 * time.Hour)
+	for ts := start; !ts.After(now); ts = ts.Add(10 * time.Minute) {
+		win := ts.Sub(start) / (5 * time.Hour)
+		winStart := start.Add(win * 5 * time.Hour)
+		fiveReset := winStart.Add(5 * time.Hour)
+		five := math.Round((60+35*math.Abs(math.Sin(float64(win))))*ts.Sub(winStart).Hours()/5*10) / 10
+		weekly := math.Round(70*ts.Sub(start).Hours()/(7*24)*10) / 10
+		// Non-default logins are recorded from the statusline only.
+		snap := &api.AnthropicSnapshot{CapturedAt: ts, AccountID: maxID, RawJSON: `{"_source":"statusline"}`, Quotas: []api.AnthropicQuota{
+			{Name: "five_hour", Utilization: five, ResetsAt: &fiveReset},
+			{Name: "seven_day", Utilization: weekly, ResetsAt: &weekReset},
+			{Name: "seven_day_scoped_fable", Utilization: weekly / 3, ResetsAt: &weekReset},
+		}}
+		if _, err := db.InsertAnthropicSnapshot(snap); err != nil {
 			t.Fatal(err)
 		}
 		if err := tr.Process(snap); err != nil {
