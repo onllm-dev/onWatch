@@ -344,11 +344,6 @@ func (h *Handler) buildKimiInsights(hidden map[string]bool) insightsResponse {
 	}
 	latest := h.latestKimiSnapshot()
 	if latest == nil || len(latest.Quotas) == 0 {
-		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "info",
-			Title: "Getting Started",
-			Desc:  "Keep onWatch running to collect Kimi Code usage data. Insights appear after a few snapshots.",
-		})
 		return resp
 	}
 
@@ -360,24 +355,33 @@ func (h *Handler) buildKimiInsights(hidden map[string]bool) insightsResponse {
 				Label: display + " Used", Value: fmt.Sprintf("%.1f%%", q.Utilization), Sublabel: "current cycle",
 			})
 		}
-		if q.Utilization >= 90 && !hidden["high_usage"] {
-			resp.Insights = append(resp.Insights, insightItem{
-				Type: "warning", Severity: "high",
-				Title: display + " Nearly Exhausted",
-				Desc:  fmt.Sprintf("%s utilization is at %.1f%%.", display, q.Utilization),
-			})
+		if q.Utilization >= 90 {
+			if !hidden["high_usage"] {
+				resp.Insights = append(resp.Insights, insightItem{
+					Key: "high_usage", Type: "warning", Severity: "negative",
+					Title:  display + " Nearly Exhausted",
+					Metric: fmt.Sprintf("%.1f%%", q.Utilization), Sublabel: "used",
+					Desc: fmt.Sprintf("%s utilization is at %.1f%%.", display, q.Utilization),
+				})
+			}
 		} else if q.Utilization >= 75 && !hidden["moderate_usage"] {
 			resp.Insights = append(resp.Insights, insightItem{
-				Type: "info", Severity: "medium",
-				Title: display + " Running High",
-				Desc:  fmt.Sprintf("%s utilization is at %.1f%%.", display, q.Utilization),
+				Key: "moderate_usage", Type: "info", Severity: "warning",
+				Title:  display + " Running High",
+				Metric: fmt.Sprintf("%.1f%%", q.Utilization), Sublabel: "used",
+				Desc: fmt.Sprintf("%s utilization is at %.1f%%.", display, q.Utilization),
 			})
 		}
 		if q.ResetsAt != nil && !hidden["resets_at"] {
+			metric, sublabel := q.ResetsAt.Format("Jan 2, 15:04 MST"), "reset time"
+			if until := time.Until(*q.ResetsAt); until > 0 {
+				metric, sublabel = formatDuration(until), "until reset"
+			}
 			resp.Insights = append(resp.Insights, insightItem{
-				Type: "info", Severity: "info",
-				Title: display + " Reset",
-				Desc:  fmt.Sprintf("%s resets at %s.", display, q.ResetsAt.Format("Jan 2, 15:04 MST")),
+				Key: "resets_at", Type: "info", Severity: "info",
+				Title:  display + " Reset",
+				Metric: metric, Sublabel: sublabel,
+				Desc: fmt.Sprintf("%s resets at %s.", display, q.ResetsAt.Format("Jan 2, 15:04 MST")),
 			})
 		}
 	}

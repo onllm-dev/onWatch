@@ -3108,16 +3108,18 @@ func (h *Handler) buildGrokInsights(hidden map[string]bool) insightsResponse {
 	// Forecast / threshold insights. Severities use the frontend's insight
 	// classes (positive, info, warning, negative), and every card carries a
 	// metric so it never renders as a bare title.
-	if primary.Utilization >= 90 && !hidden["high_usage"] {
-		resp.Insights = append(resp.Insights, insightItem{
-			Type: "warning", Severity: "negative",
-			Title:  "High Credit Usage",
-			Metric: fmt.Sprintf("%.1f%%", primary.Utilization), Sublabel: "of credits used",
-			Desc: fmt.Sprintf("Grok credits are at %.1f%% for the current cycle.", primary.Utilization),
-		})
+	if primary.Utilization >= 90 {
+		if !hidden["high_usage"] {
+			resp.Insights = append(resp.Insights, insightItem{
+				Key: "high_usage", Type: "warning", Severity: "negative",
+				Title:  "High Credit Usage",
+				Metric: fmt.Sprintf("%.1f%%", primary.Utilization), Sublabel: "of credits used",
+				Desc: fmt.Sprintf("Grok credits are at %.1f%% for the current cycle.", primary.Utilization),
+			})
+		}
 	} else if primary.Utilization >= 75 && !hidden["moderate_usage"] {
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "warning",
+			Key: "moderate_usage", Type: "info", Severity: "warning",
 			Title:  "Moderate Credit Usage",
 			Metric: fmt.Sprintf("%.1f%%", primary.Utilization), Sublabel: "of credits used",
 			Desc: fmt.Sprintf("Grok credits are at %.1f%% for the current cycle.", primary.Utilization),
@@ -3125,7 +3127,7 @@ func (h *Handler) buildGrokInsights(hidden map[string]bool) insightsResponse {
 	}
 	if sum != nil && sum.ProjectedUtil > 100 && sum.TimeUntilReset > 0 && !hidden["projected"] {
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "warning", Severity: "negative",
+			Key: "projected", Type: "warning", Severity: "negative",
 			Title:  "Projected to Exhaust",
 			Metric: fmt.Sprintf("%.0f%%", sum.ProjectedUtil), Sublabel: "projected at reset",
 			Desc: fmt.Sprintf("At the current rate, Grok credits may reach 100%% before the reset in %s.", formatDuration(sum.TimeUntilReset)),
@@ -3137,7 +3139,7 @@ func (h *Handler) buildGrokInsights(hidden map[string]bool) insightsResponse {
 			metric, sublabel = formatDuration(until), "until reset"
 		}
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "info",
+			Key: "resets_at", Type: "info", Severity: "info",
 			Title:  "Next Reset",
 			Metric: metric, Sublabel: sublabel,
 			Desc: fmt.Sprintf("The current Grok credit cycle resets at %s.", primary.ResetsAt.Format("Jan 2, 15:04 MST")),
@@ -4719,7 +4721,7 @@ func (h *Handler) buildOpenRouterInsights(hidden map[string]bool) insightsRespon
 	// Insights
 	if latest.IsFreeTier && !hidden["free_tier"] {
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "info", Severity: "info",
+			Key: "free_tier", Type: "info", Severity: "info",
 			Title: "Free Tier",
 			Desc:  "You're on the OpenRouter free tier. Some models may have limited access.",
 		})
@@ -4727,17 +4729,21 @@ func (h *Handler) buildOpenRouterInsights(hidden map[string]bool) insightsRespon
 
 	if latest.Limit != nil && *latest.Limit > 0 {
 		pct := (latest.Usage / *latest.Limit) * 100
-		if pct >= 90 && !hidden["high_usage"] {
-			resp.Insights = append(resp.Insights, insightItem{
-				Type: "warning", Severity: "high",
-				Title: "High Credit Usage",
-				Desc:  fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
-			})
+		if pct >= 90 {
+			if !hidden["high_usage"] {
+				resp.Insights = append(resp.Insights, insightItem{
+					Key: "high_usage", Type: "warning", Severity: "negative",
+					Title:  "High Credit Usage",
+					Metric: fmt.Sprintf("%.1f%%", pct), Sublabel: "of credit limit used",
+					Desc: fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
+				})
+			}
 		} else if pct >= 75 && !hidden["moderate_usage"] {
 			resp.Insights = append(resp.Insights, insightItem{
-				Type: "info", Severity: "medium",
-				Title: "Moderate Credit Usage",
-				Desc:  fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
+				Key: "moderate_usage", Type: "info", Severity: "warning",
+				Title:  "Moderate Credit Usage",
+				Metric: fmt.Sprintf("%.1f%%", pct), Sublabel: "of credit limit used",
+				Desc: fmt.Sprintf("You've used %.1f%% of your $%.2f credit limit.", pct, *latest.Limit),
 			})
 		}
 	}

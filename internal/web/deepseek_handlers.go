@@ -318,7 +318,7 @@ func (h *Handler) buildDeepSeekInsights(currency string, hidden map[string]bool)
 
 	if !latest.IsAvailable {
 		resp.Insights = append(resp.Insights, insightItem{
-			Type: "warning", Severity: "high",
+			Type: "warning", Severity: "negative",
 			Title: "Service Unavailable",
 			Desc:  "DeepSeek API is currently reporting that the service is not available.",
 		})
