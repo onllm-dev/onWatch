@@ -2158,6 +2158,17 @@ func run() error {
 	loginRateLimiter := web.NewLoginRateLimiter(1000)
 	handler.SetRateLimiter(loginRateLimiter)
 
+	// The login rate limiter keys on the client IP. X-Forwarded-For/X-Real-Ip
+	// are honored only from loopback or ONWATCH_TRUSTED_PROXY_CIDRS peers, in
+	// either auth mode. An invalid list trusts no remote proxy (fail closed).
+	if len(cfg.TrustedProxyCIDRs) > 0 {
+		if nets, err := config.ParseTrustedProxyCIDRs(cfg.TrustedProxyCIDRs); err != nil {
+			logger.Warn("ignoring invalid ONWATCH_TRUSTED_PROXY_CIDRS for client IP detection", "error", err)
+		} else {
+			web.SetTrustedProxyNetworks(nets)
+		}
+	}
+
 	// Trusted reverse-proxy auth mode (issue #83): validated at config load,
 	// re-checked here so a parse failure can never silently disable auth.
 	var trustedProxy *web.TrustedProxyAuth

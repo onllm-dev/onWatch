@@ -7480,9 +7480,11 @@ func TestHandler_LoginPost_RateLimited(t *testing.T) {
 		rl.RecordFailure("192.168.1.1")
 	}
 
-	// Login attempt from blocked IP
+	// Login attempt from blocked IP. The peer must be loopback for
+	// X-Forwarded-For to be honored (untrusted peers cannot spoof their IP).
 	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=admin&password=wrong"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("X-Forwarded-For", "192.168.1.1")
 	rr := httptest.NewRecorder()
 	h.Login(rr, req)

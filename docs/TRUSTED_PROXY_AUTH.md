@@ -26,6 +26,12 @@ Fail-closed guarantees:
 - `trusted_proxy` without `ONWATCH_TRUSTED_PROXY_CIDRS` refuses to start.
 - An invalid CIDR entry refuses to start.
 
+## Client IP and rate limiting
+
+onWatch reads `X-Forwarded-For` / `X-Real-Ip` only when the request's direct TCP peer is loopback or inside `ONWATCH_TRUSTED_PROXY_CIDRS`. For any other peer those headers are ignored and the client is the TCP peer, so an attacker cannot spoof an address to dodge the login rate limiter or an IP whitelist. When the headers are trusted, `X-Forwarded-For` is walked right to left and trusted proxy hops are skipped, so a client-supplied prefix cannot win.
+
+This applies in both auth modes. A reverse proxy on the same host (loopback) is trusted automatically; a proxy on another host must have its address in `ONWATCH_TRUSTED_PROXY_CIDRS` even when `ONWATCH_AUTH_MODE=local`. In `local` mode an invalid list is logged and ignored, so no remote proxy is trusted.
+
 ## Configuration
 
 ```bash

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/onllm-dev/onwatch/v2/internal/config"
 )
 
 // testLogger implements the logger interfaces used by security middleware.
@@ -440,9 +442,11 @@ func TestGetClientIP_XForwardedFor(t *testing.T) {
 	req.Header.Set("X-Forwarded-For", "203.0.113.50, 70.41.3.18, 150.172.238.178")
 	req.RemoteAddr = "127.0.0.1:12345"
 
+	// Walked right to left: the value nearest the proxy is the client, and a
+	// client-supplied prefix cannot spoof it.
 	ip := getClientIP(req)
-	if ip != "203.0.113.50" {
-		t.Errorf("expected first IP from X-Forwarded-For, got %q", ip)
+	if ip != "150.172.238.178" {
+		t.Errorf("expected right-most IP from X-Forwarded-For, got %q", ip)
 	}
 }
 
@@ -591,11 +595,244 @@ func TestIsEncryptedValue(t *testing.T) {
 
 func TestFormatDurationSeconds(t *testing.T) {
 	t.Parallel()
-	// This function converts a duration to a string for the Retry-After header.
-	// It uses rune conversion of the seconds value, so it produces
-	// a single character representing the ASCII value of the seconds count.
-	result := formatDurationSeconds(60 * time.Second)
-	if result == "" {
-		t.Error("formatDurationSeconds should return non-empty string for 60s")
+	tests := []struct {
+		name string
+		d    time.Duration
+		want string
+	}{
+		{"exact seconds", 60 * time.Second, "60"},
+		{"rounds up", 1500 * time.Millisecond, "2"},
+		{"sub-second rounds up to one", 200 * time.Millisecond, "1"},
+		{"zero is at least one", 0, "1"},
+		{"negative is at least one", -5 * time.Second, "1"},
+		{"one second", time.Second, "1"},
+		{"full minute and change", 60*time.Second + time.Millisecond, "61"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatDurationSeconds(tc.d); got != tc.want {
+				t.Errorf("formatDurationSeconds(%v) = %q, want %q", tc.d, got, tc.want)
+			}
+		})
+	}
+}
+
+// --- getClientIP trust tests ---
+
+// setTrustedProxyNetworksForTest installs the forwarding-header trust list for
+// one test and restores an empty list afterwards. Tests using it must not call
+// t.Parallel.
+func setTrustedProxyNetworksForTest(t *testing.T, cidrs string) {
+	t.Helper()
+	var entries []string
+	for _, part := range strings.Split(cidrs, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			entries = append(entries, p)
+		}
+	}
+	nets, err := config.ParseTrustedProxyCIDRs(entries)
+	if err != nil {
+		t.Fatalf("ParseTrustedProxyCIDRs(%q): %v", cidrs, err)
+	}
+	SetTrustedProxyNetworks(nets)
+	t.Cleanup(func() { SetTrustedProxyNetworks(nil) })
+}
+
+// TestGetClientIP_ReadsEveryXFFHeaderLine covers a proxy that appends its own
+// X-Forwarded-For line instead of extending the client's. Only reading the
+// first line would let the client-supplied value win.
+func TestGetClientIP_ReadsEveryXFFHeaderLine(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Add("X-Forwarded-For", "1.2.3.4")
+	req.Header.Add("X-Forwarded-For", "203.0.113.9")
+
+	if got := getClientIP(req); got != "203.0.113.9" {
+		t.Errorf("expected the proxy-appended line to win, got %q", got)
+	}
+}
+
+// TestSetTrustedProxyNetworks_RemotePeerNeedsExplicitTrust verifies that a
+// non-loopback peer may only assert forwarding headers once its network is
+// configured, and loses that trust when the list is cleared.
+func TestSetTrustedProxyNetworks_RemotePeerNeedsExplicitTrust(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.1.2.3:12345"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+
+	if got := getClientIP(req); got != "10.1.2.3" {
+		t.Fatalf("unconfigured remote peer must not be trusted, got %q", got)
+	}
+	setTrustedProxyNetworksForTest(t, "10.0.0.0/8")
+	if got := getClientIP(req); got != "203.0.113.9" {
+		t.Fatalf("configured remote peer should be trusted, got %q", got)
+	}
+	SetTrustedProxyNetworks(nil)
+	if got := getClientIP(req); got != "10.1.2.3" {
+		t.Fatalf("cleared trust list must stop trusting the peer, got %q", got)
+	}
+}
+
+func TestGetClientIP_IgnoresForwardedFromUntrustedPeer(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "203.0.113.10:12345"
+	req.Header.Set("X-Forwarded-For", "198.51.100.7")
+	req.Header.Set("X-Real-Ip", "198.51.100.8")
+
+	if got := getClientIP(req); got != "203.0.113.10" {
+		t.Errorf("spoofed forwarding headers from an untrusted peer must be ignored, got %q", got)
+	}
+}
+
+func TestGetClientIP_RemoteClientBehindLoopbackProxyIsNotLoopback(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+
+	if got := getClientIP(req); got != "203.0.113.9" {
+		t.Errorf("expected forwarded remote client, got %q", got)
+	}
+	if got := getClientIP(req); got == "127.0.0.1" {
+		t.Error("remote client behind a loopback proxy must never be treated as loopback")
+	}
+}
+
+func TestGetClientIP_WalksXFFRightToLeft(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	// A client-supplied left-most value must not win over the value the
+	// trusted proxy appended.
+	req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.9")
+
+	if got := getClientIP(req); got != "203.0.113.9" {
+		t.Errorf("expected right-to-left client IP, got %q", got)
+	}
+}
+
+func TestGetClientIP_SkipsTrustedProxyHops(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "10.0.0.0/8, 192.168.0.0/16")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.1.2.3:12345"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 192.168.1.5, 10.9.9.9")
+
+	if got := getClientIP(req); got != "203.0.113.9" {
+		t.Errorf("expected trusted proxy hops to be skipped, got %q", got)
+	}
+}
+
+func TestGetClientIP_TrustedCIDRHonorsForwarded(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "10.0.0.0/8")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.1.2.3:12345"
+	req.Header.Set("X-Real-Ip", "198.51.100.25")
+
+	if got := getClientIP(req); got != "198.51.100.25" {
+		t.Errorf("expected X-Real-Ip from trusted peer, got %q", got)
+	}
+}
+
+func TestGetClientIP_AllHopsTrustedFallsBackToPeer(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1, ::1")
+
+	if got := getClientIP(req); got != "127.0.0.1" {
+		t.Errorf("expected direct peer when every hop is trusted, got %q", got)
+	}
+}
+
+func TestGetClientIP_InvalidXFFHopFallsBackToPeer(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("X-Forwarded-For", "not-an-ip, 203.0.113.9")
+
+	// The untrusted hop nearest the proxy is valid, so it wins; the invalid
+	// hop to its left is never reached.
+	if got := getClientIP(req); got != "203.0.113.9" {
+		t.Errorf("expected nearest untrusted hop, got %q", got)
+	}
+
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, not-an-ip")
+	if got := getClientIP(req); got != "127.0.0.1" {
+		t.Errorf("expected fallback to direct peer for invalid nearest hop, got %q", got)
+	}
+}
+
+// --- RateLimiter eviction tests ---
+
+func TestRateLimiter_HardCapEvictsOldest(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter(5, time.Minute)
+	rl.maxEntries = 3
+
+	for _, ip := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"} {
+		rl.Allow(ip)
+		time.Sleep(time.Millisecond)
+	}
+
+	rl.mu.Lock()
+	n := len(rl.attempts)
+	rl.mu.Unlock()
+	if n > 3 {
+		t.Errorf("rate limiter map grew past hard cap: got %d entries, want <= 3", n)
+	}
+}
+
+func TestRateLimiter_LazySweepEvictsExpired(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter(5, 20*time.Millisecond)
+	rl.maxEntries = 2
+
+	rl.Allow("10.0.0.1")
+	rl.Allow("10.0.0.2")
+	time.Sleep(30 * time.Millisecond)
+
+	// A new IP triggers a sweep of the two expired entries.
+	rl.Allow("10.0.0.3")
+
+	rl.mu.Lock()
+	_, stillThere := rl.attempts["10.0.0.1"]
+	n := len(rl.attempts)
+	rl.mu.Unlock()
+	if stillThere {
+		t.Error("expired entry should have been swept")
+	}
+	if n != 1 {
+		t.Errorf("expected only the new entry after sweep, got %d", n)
+	}
+}
+
+func TestRateLimiter_LazySweepRunsBelowCap(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter(5, 20*time.Millisecond)
+
+	rl.Allow("10.0.0.1")
+	rl.Allow("10.0.0.2")
+	time.Sleep(30 * time.Millisecond)
+
+	// Far below the hard cap, a later call still drops expired entries.
+	rl.Allow("10.0.0.3")
+
+	rl.mu.Lock()
+	n := len(rl.attempts)
+	rl.mu.Unlock()
+	if n != 1 {
+		t.Errorf("expected expired entries to be swept below the cap, got %d entries", n)
 	}
 }
