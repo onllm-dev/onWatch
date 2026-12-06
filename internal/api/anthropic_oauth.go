@@ -194,5 +194,12 @@ func RefreshAnthropicToken(ctx context.Context, refreshToken string) (*OAuthToke
 		return nil, fmt.Errorf("%w: empty access token in response", ErrOAuthRefreshFailed)
 	}
 
+	// OAuth lets the server omit refresh_token, meaning "keep the current one".
+	// Callers persist this field everywhere, and an empty value there would
+	// leave Claude Code with no refresh token, logging it out.
+	if tokenResp.RefreshToken == "" {
+		tokenResp.RefreshToken = refreshToken
+	}
+
 	return &tokenResp, nil
 }
