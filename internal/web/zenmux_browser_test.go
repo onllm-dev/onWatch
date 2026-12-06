@@ -104,16 +104,10 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 </script></head>`, 1)
 		}
-		// The test never fetches external fonts or CDN scripts. Their availability
-		// is unrelated to the local dashboard and can delay DOMContentLoaded.
 		if dir := os.Getenv("ZENMUX_BROWSER_ARTIFACT_DIR"); dir != "" {
 			_ = os.WriteFile(filepath.Join(dir, "served-dashboard.html"), []byte(body), 0600)
 		}
-		for _, line := range strings.Split(body, "\n") {
-			if !strings.Contains(line, "https://fonts.") && !strings.Contains(line, "https://cdn.jsdelivr.net") {
-				_, _ = w.Write([]byte(line + "\n"))
-			}
-		}
+		_, _ = w.Write([]byte(body))
 	})
 	mux.HandleFunc("/sw.js", func(w http.ResponseWriter, r *http.Request) {
 		body, err := staticFS.ReadFile("static/sw.js")

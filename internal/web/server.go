@@ -301,9 +301,9 @@ func securityHeadersMiddleware(next http.Handler, bp string) http.Handler {
 		// Content Security Policy
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'self'; "+
-				"script-src 'self' cdn.jsdelivr.net; "+
-				"style-src 'self' 'unsafe-inline' fonts.googleapis.com; "+
-				"font-src 'self' fonts.gstatic.com; "+
+				"script-src 'self'; "+
+				"style-src 'self' 'unsafe-inline'; "+
+				"font-src 'self'; "+
 				"img-src 'self' data:; "+
 				"connect-src 'self'; "+
 				"worker-src 'self'")
