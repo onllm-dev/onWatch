@@ -5,6 +5,8 @@ package api
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,6 +21,20 @@ func fakeCredentialCommand(t *testing.T, fn func(name, stdin string, args ...str
 	saved := credentialCommand
 	credentialCommand = fn
 	t.Cleanup(func() { credentialCommand = saved })
+}
+
+// helperExitError returns the error a credential helper's Output() reports when
+// it exits with code and writes stderr: a genuine *exec.ExitError. It runs
+// /bin/sh, never `security` or `secret-tool`.
+func helperExitError(t *testing.T, code int, stderr string) error {
+	t.Helper()
+	err := exec.Command("/bin/sh", "-c", "exit "+strconv.Itoa(code)).Run()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != code {
+		t.Fatalf("could not build an exit-%d error: %v", code, err)
+	}
+	ee.Stderr = []byte(stderr)
+	return ee
 }
 
 // Regression test for the non-atomic Keychain write: the item must be updated
@@ -171,13 +187,13 @@ func TestPersistAnthropicCredentials_StaleKeychainIsAnError(t *testing.T) {
 	}
 }
 
-// Without a readable Keychain item, readers fall back to the file, so a file
-// write alone persists the pair.
+// Without a Keychain item (`security` exits 44, errSecItemNotFound), readers
+// fall back to the file, so a file write alone persists the pair.
 func TestPersistAnthropicCredentials_NoKeychainItemUsesFile(t *testing.T) {
 	home := t.TempDir()
 	testhome.SetTestHome(t, home)
 	path := writeAnthropicCredentialsFile(t, home, `{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh"}}`)
-	keychainRunner(t, "", errors.New("exit status 44"), nil)
+	keychainRunner(t, "", helperExitError(t, 44, "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"), nil)
 
 	if err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600); err != nil {
 		t.Fatalf("err = %v, want nil when the file holds the new pair", err)
@@ -187,9 +203,82 @@ func TestPersistAnthropicCredentials_NoKeychainItemUsesFile(t *testing.T) {
 	}
 }
 
+// Regression test: a Keychain item that exists but cannot be read right now
+// (locked keychain in a non-interactive session, `security` exit 36) still
+// holds the consumed pair, and readers prefer it once it unlocks. A file write
+// alone must not report the pair as saved.
+func TestPersistAnthropicCredentials_LockedKeychainIsAnError(t *testing.T) {
+	home := t.TempDir()
+	testhome.SetTestHome(t, home)
+	path := writeAnthropicCredentialsFile(t, home, `{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh"}}`)
+	keychainRunner(t, "", helperExitError(t, 36, "security: SecKeychainSearchCopyNext: User interaction is not allowed.\n"), nil)
+
+	err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600)
+	if !errors.Is(err, errCredentialStoreStale) {
+		t.Fatalf("err = %v, want errCredentialStoreStale for an unreadable existing item", err)
+	}
+	// The file is still written as a backup.
+	if got := readCredentialsFileRefreshToken(t, path); got != "new-refresh" {
+		t.Fatalf("file refresh token = %q, want new-refresh", got)
+	}
+}
+
+// Any read failure other than "item not found" is stale, including one that is
+// not an exit status at all.
+func TestWriteCredentialsToKeychain_UnknownReadFailureIsStale(t *testing.T) {
+	keychainRunner(t, "", errors.New("signal: killed"), nil)
+	if err := writeCredentialsToKeychain("a", "b", 60); !errors.Is(err, errCredentialStoreStale) {
+		t.Fatalf("err = %v, want errCredentialStoreStale", err)
+	}
+}
+
+// Linux: secret-tool exits 1 with no output when the item is absent, and that
+// is the only read failure that means "no item".
+func TestPersistAnthropicCredentials_LinuxKeyringReadFailures(t *testing.T) {
+	cases := []struct {
+		name      string
+		lookupErr func(t *testing.T) error
+		wantStale bool
+	}{
+		{"secret-tool not installed", func(t *testing.T) error { return &exec.Error{Name: "secret-tool", Err: exec.ErrNotFound} }, false},
+		{"item not found (exit 1, no output)", func(t *testing.T) error { return helperExitError(t, 1, "") }, false},
+		{"no D-Bus session (exit 1 with stderr)", func(t *testing.T) error {
+			return helperExitError(t, 1, "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY\n")
+		}, true},
+		{"locked collection (other exit)", func(t *testing.T) error { return helperExitError(t, 2, "") }, true},
+		{"not an exit status", func(t *testing.T) error { return errors.New("signal: killed") }, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testhome.SetTestHome(t, home)
+			path := writeAnthropicCredentialsFile(t, home, `{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh"}}`)
+			lookupErr := tc.lookupErr(t)
+			fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+				if name != "secret-tool" || args[0] != "lookup" {
+					t.Fatalf("unexpected credential command %s %v", name, args)
+				}
+				return nil, lookupErr
+			})
+
+			err := persistAnthropicCredentials("Linux keyring", writeCredentialsToLinuxKeyring, "new-access", "new-refresh", 600)
+			if tc.wantStale {
+				if !errors.Is(err, errCredentialStoreStale) {
+					t.Fatalf("err = %v, want errCredentialStoreStale", err)
+				}
+			} else if err != nil {
+				t.Fatalf("err = %v, want nil when the file holds the new pair", err)
+			}
+			if got := readCredentialsFileRefreshToken(t, path); got != "new-refresh" {
+				t.Fatalf("file refresh token = %q, want new-refresh", got)
+			}
+		})
+	}
+}
+
 func TestPersistAnthropicCredentials_NoKeychainItemAndNoFileIsAnError(t *testing.T) {
 	testhome.SetTestHome(t, t.TempDir())
-	keychainRunner(t, "", errors.New("exit status 44"), nil)
+	keychainRunner(t, "", helperExitError(t, 44, ""), nil)
 
 	err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600)
 	if !errors.Is(err, os.ErrNotExist) {

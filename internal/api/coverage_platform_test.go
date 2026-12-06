@@ -160,10 +160,11 @@ func TestWriteCredentialsToKeychain_SuccessAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("read failure", func(t *testing.T) {
+	t.Run("item not found", func(t *testing.T) {
+		notFound := helperExitError(t, 44, "")
 		fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
 			if args[0] == "find-generic-password" {
-				return nil, errors.New("exit status 44")
+				return nil, notFound
 			}
 			t.Fatalf("must not add after a failed read: %v", args)
 			return nil, nil

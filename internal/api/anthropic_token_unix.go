@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,11 +23,38 @@ var (
 	// the developer's Keychain or keyring.
 	errCredentialCommandInTestMode = errors.New("anthropic: test mode refuses to run a credential-store helper")
 
-	// errCredentialStoreStale marks a Keychain/keyring write that failed after
-	// the existing item was read. The item still holds the consumed token
-	// pair, and readers (Claude Code and onWatch) prefer it over the file.
+	// errCredentialStoreStale marks a Keychain/keyring update that failed while
+	// an item may exist: either the write after a good read failed, or the read
+	// failed for a reason other than "item not found" (for example a locked
+	// keychain). The item still holds the consumed token pair, and readers
+	// (Claude Code and onWatch) prefer it over the file.
 	errCredentialStoreStale = errors.New("credential store still holds the previous tokens")
 )
+
+// macOSKeychainItemNotFound is the exit status of `security find-generic-password`
+// when no matching item exists (errSecItemNotFound).
+const macOSKeychainItemNotFound = 44
+
+// keychainItemMissing reports whether a failed Keychain read means there is no
+// item at all. Every other failure (locked keychain, exit 36, and so on) may
+// hide an item that still holds the previous tokens.
+func keychainItemMissing(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == macOSKeychainItemNotFound
+}
+
+// keyringItemMissing reports whether a failed `secret-tool lookup` means there
+// is no item: secret-tool is not installed, or it exited 1 without printing
+// anything. A D-Bus or locked-collection failure also exits 1, but says why on
+// stderr, and the item may still be there.
+func keyringItemMissing(out []byte, err error) bool {
+	if errors.Is(err, exec.ErrNotFound) {
+		return true
+	}
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == 1 &&
+		len(bytes.TrimSpace(out)) == 0 && len(bytes.TrimSpace(ee.Stderr)) == 0
+}
 
 // credentialCommand runs a credential-store helper binary. It is a package
 // variable so tests can replace it and never execute the real `security` or
@@ -286,13 +314,14 @@ func persistAnthropicCredentials(primaryName string, primary credentialStoreWrit
 		return nil
 	}
 	if errors.Is(primaryErr, errCredentialStoreStale) {
-		// The existing item still holds the consumed pair and readers prefer
-		// it, so the file alone has not persisted the new tokens.
+		// The existing item (or one that could not be read) still holds the
+		// consumed pair and readers prefer it, so the file alone has not
+		// persisted the new tokens.
 		return fmt.Errorf("%s: %w", primaryName, primaryErr)
 	}
-	// No primary item exists (unsupported platform, test mode, or nothing to
-	// read): readers use the file, the only remaining chance to persist the
-	// rotated one-time refresh token, so surface its error.
+	// No primary item exists (unsupported platform, test mode, or the store
+	// reported "not found"): readers use the file, the only remaining chance
+	// to persist the rotated one-time refresh token, so surface its error.
 	return fileErr
 }
 
@@ -315,7 +344,10 @@ func writeCredentialsToLinuxKeyring(accessToken, refreshToken string, expiresIn 
 		"service", "Claude Code-credentials",
 		"account", username)
 	if err != nil {
-		return fmt.Errorf("read keyring: %w", err)
+		if keyringItemMissing(out, err) {
+			return fmt.Errorf("read keyring: no item: %w", err)
+		}
+		return fmt.Errorf("read keyring: %w: %w", errCredentialStoreStale, err)
 	}
 
 	// Parse existing credentials
@@ -370,7 +402,10 @@ func writeCredentialsToKeychain(accessToken, refreshToken string, expiresIn int)
 		"-a", username,
 		"-w")
 	if err != nil {
-		return fmt.Errorf("read Keychain: %w", err)
+		if keychainItemMissing(err) {
+			return fmt.Errorf("read Keychain: no item: %w", err)
+		}
+		return fmt.Errorf("read Keychain: %w: %w", errCredentialStoreStale, err)
 	}
 
 	// Parse existing credentials
