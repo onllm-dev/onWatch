@@ -392,6 +392,11 @@ migrate_from_syntrack() {
 
 # ─── Stop Existing Instance ──────────────────────────────────────────
 stop_existing() {
+    # macOS can replace the executable while it runs. Let service install
+    # reload the job instead of asking an older CLI to stop its PID-file owner.
+    if [[ "$OS" == "darwin" && -f "$HOME/Library/LaunchAgents/dev.onllm.onwatch.plist" ]]; then
+        return 0
+    fi
     if [[ -f "${BIN_DIR}/onwatch" ]]; then
         if [[ "$OS" == "linux" ]] && command -v systemctl &>/dev/null; then
             _systemctl stop onwatch 2>/dev/null || true
@@ -1921,10 +1926,8 @@ setup_launchd() {
 
     echo ""
     if [[ -f "$plist" ]]; then
-        # stop_existing already stopped the agent, and KeepAlive only covers
-        # crashes - so without reinstalling here an upgrade would leave onWatch
-        # down until the next login. Reinstalling also refreshes the plist to
-        # point at the newly downloaded binary.
+        # Reload through launchd after replacement. This also refreshes the
+        # plist to point at the newly downloaded binary.
         if "${BIN_DIR}/onwatch" service install; then
             LAUNCHD_ENABLED=true
             ok "Auto-start refreshed and onWatch restarted"
@@ -2047,16 +2050,13 @@ start_service() {
         fi
     elif [[ "$LAUNCHD_ENABLED" == true ]]; then
         # ── launchd start (macOS) ──
-        # `onwatch service install` already kickstarted the agent; starting a
-        # second copy here would just make the two fight over the port.
-        sleep 2
-        # `onwatch status` exits 0 either way, so match on its output.
-        if "${BIN_DIR}/onwatch" status 2>/dev/null | grep -q "is running"; then
-            ok "onWatch is running (managed by launchd)"
-        else
-            print_errors "$port"
-            return 1
-        fi
+        # Service install already verified startup after bootstrap; starting a
+        # second copy here could compete with the managed job.
+        ok "onWatch is running (managed by launchd)"
+    elif [[ "$OS" == "darwin" && -f "$HOME/Library/LaunchAgents/dev.onllm.onwatch.plist" ]]; then
+        # A failed bootstrap or verification must not race a pending launchd retry.
+        warn "Could not verify launchd startup - run 'onwatch service install'"
+        return 1
     else
         # ── Direct start (macOS without auto-start / Linux without systemd) ──
         cd "$INSTALL_DIR"
