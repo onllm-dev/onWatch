@@ -8274,7 +8274,7 @@
           ${accountTd}
           <td>${cycleLabel}</td>
           <td>${start ? formatDateTime(start) : "--"}</td>
-          <td>${end ? formatDateTime(end) : '<span class="badge">Active</span>'}</td>
+          <td>${end && !isActive ? formatDateTime(end) : "--"}</td>
           <td>${duration}</td>
           <td>${fmtCyclesWithRate(row.totalDelta, durationHrs, suffix)}</td>`;
         }
@@ -9471,7 +9471,7 @@
         const suffix = deltaUsesPercent ? "%" : "";
         const isActive = !end || row.cycleId === -1 || row.cycleId === "active";
         const cycleLabel = isActive ? '<span class="badge">Active</span>' : escapeHTML(row.cycleId);
-        const endLabel = end ? formatDateTime(end) : '<span class="badge">Active</span>';
+        const endLabel = end && !isActive ? formatDateTime(end) : "--";
         const accountTd = showAccount ? `<td>${escapeHTML(row._account || "")}</td>` : "";
         let html = `<tr>
         ${accountTd}

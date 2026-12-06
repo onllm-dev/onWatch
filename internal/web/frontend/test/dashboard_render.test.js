@@ -258,3 +258,32 @@ describe('MiniMax logging history', () => {
   });
 });
 
+describe('cycle tables', () => {
+  it('shows "Active" in the Cycle column only', () => {
+    showProvider('anthropic');
+    tableElements();
+    const active = { cycleId: 3, cycleStart: AT, cycleEnd: null, totalDelta: 1, crossQuotas: [] };
+    Object.assign(State, {
+      isLoggingHistory: false,
+      cyclesQuotaNames: [],
+      cyclesPage: 1,
+      cyclesPageSize: 10,
+      cyclesRange: 30 * 24 * 60 * 60 * 1000,
+      cyclesBucket: 1,
+      allCyclesData: [active],
+      overviewQuotaNames: [],
+      overviewPage: 1,
+      overviewPageSize: 10,
+      allOverviewData: [active],
+    });
+    renderCyclesTable();
+    renderOverviewTable();
+    for (const id of ['cycles-tbody', 'overview-tbody']) {
+      const cells = [...document.querySelectorAll(`#${id} td`)].map((td) => td.textContent.trim());
+      expect(cells.filter((text) => text === 'Active')).toHaveLength(1);
+      expect(cells[0]).toBe('Active');
+      expect(cells[2]).toBe('--');
+    }
+  });
+});
+

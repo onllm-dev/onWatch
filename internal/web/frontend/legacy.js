@@ -9768,7 +9768,7 @@ function renderCyclesTable() {
           duration = durationMs > 0 ? formatDuration(Math.floor(durationMs / 1000)) : '--';
         }
 
-        // For active cycles (no end, or cycleId is -1 or 'active'), show "Active" badge
+        // An active cycle shows its badge in Cycle only; End has no date yet.
         const isActive = !end || row.cycleId === -1 || row.cycleId === 'active';
         let cycleLabel;
         if (bucketMinutes > 1) {
@@ -9783,7 +9783,7 @@ function renderCyclesTable() {
           ${accountTd}
           <td>${cycleLabel}</td>
           <td>${start ? formatDateTime(start) : '--'}</td>
-          <td>${end ? formatDateTime(end) : '<span class="badge">Active</span>'}</td>
+          <td>${end && !isActive ? formatDateTime(end) : '--'}</td>
           <td>${duration}</td>
           <td>${fmtCyclesWithRate(row.totalDelta, durationHrs, suffix)}</td>`;
       }
@@ -11080,10 +11080,10 @@ function renderOverviewTable() {
       const duration = durationMs > 0 ? formatDuration(Math.floor(durationMs / 1000)) : '--';
       const suffix = deltaUsesPercent ? '%' : '';
 
-      // For active cycles (no end, or cycleId is -1 or 'active'), show "Active" badge
+      // An active cycle shows its badge in Cycle only; End has no date yet.
       const isActive = !end || row.cycleId === -1 || row.cycleId === 'active';
       const cycleLabel = isActive ? '<span class="badge">Active</span>' : escapeHTML(row.cycleId);
-      const endLabel = end ? formatDateTime(end) : '<span class="badge">Active</span>';
+      const endLabel = end && !isActive ? formatDateTime(end) : '--';
       const accountTd = showAccount ? `<td>${escapeHTML(row._account || '')}</td>` : '';
 
       let html = `<tr>
