@@ -19,18 +19,6 @@ type OllamaResetCycle struct {
 	TotalDelta      float64
 }
 
-type OllamaLatestQuota struct {
-	Name        string
-	Used        float64
-	Limit       float64
-	Utilization float64
-	Format      string
-	ResetsAt    *time.Time
-	CapturedAt  time.Time
-	Plan        string
-	AccountName string
-}
-
 func (s *Store) InsertOllamaSnapshot(snapshot *api.OllamaSnapshot) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -487,49 +475,6 @@ func (s *Store) QueryOllamaUtilizationSeries(quotaName string, since time.Time) 
 	}
 
 	return points, rows.Err()
-}
-
-func (s *Store) QueryOllamaLatestPerQuota() ([]OllamaLatestQuota, error) {
-	rows, err := s.db.Query(`
-		SELECT qv.quota_name, qv.used, qv.limit_value, qv.utilization, qv.format, qv.resets_at,
-		       s.captured_at, s.plan, s.account_name
-		FROM ollama_quota_values qv
-		JOIN ollama_snapshots s ON s.id = qv.snapshot_id
-		WHERE s.id = (SELECT id FROM ollama_snapshots ORDER BY captured_at DESC, id DESC LIMIT 1)
-		ORDER BY qv.quota_name ASC`)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query latest per-quota: %w", err)
-	}
-	defer rows.Close()
-
-	var results []OllamaLatestQuota
-	for rows.Next() {
-		var name, format, plan, accountName string
-		var used, limitValue, utilization float64
-		var resetsAt sql.NullString
-		var capturedAt string
-
-		if err := rows.Scan(&name, &used, &limitValue, &utilization, &format, &resetsAt, &capturedAt, &plan, &accountName); err != nil {
-			return nil, fmt.Errorf("failed to scan latest quota: %w", err)
-		}
-
-		q := OllamaLatestQuota{
-			Name:        name,
-			Used:        used,
-			Limit:       limitValue,
-			Utilization: utilization,
-			Format:      format,
-			Plan:        plan,
-			AccountName: accountName,
-		}
-		q.CapturedAt, _ = time.Parse(time.RFC3339Nano, capturedAt)
-		if resetsAt.Valid && resetsAt.String != "" {
-			t, _ := time.Parse(time.RFC3339Nano, resetsAt.String)
-			q.ResetsAt = &t
-		}
-		results = append(results, q)
-	}
-	return results, rows.Err()
 }
 
 func (s *Store) QueryAllOllamaQuotaNames() ([]string, error) {

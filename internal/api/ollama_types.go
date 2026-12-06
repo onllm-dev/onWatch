@@ -370,18 +370,3 @@ func OllamaResetAnchor(resetDay int, createdAt *time.Time, now time.Time) *time.
 	}
 	return nil
 }
-
-// ApplyResetAnchor fills a missing reset on a historical monthly quota. It
-// must never replace an authoritative reset returned by /api/balance.
-func (s *OllamaSnapshot) ApplyResetAnchor(anchor time.Time) {
-	if s == nil || anchor.IsZero() {
-		return
-	}
-	next := OllamaNextReset(anchor, s.CapturedAt)
-	for i := range s.Quotas {
-		if s.Quotas[i].Name == OllamaQuotaMonthly && s.Quotas[i].ResetsAt == nil {
-			t := next
-			s.Quotas[i].ResetsAt = &t
-		}
-	}
-}

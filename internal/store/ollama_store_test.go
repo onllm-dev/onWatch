@@ -281,10 +281,6 @@ func TestOllamaStore_LegacyBalanceAndOldRawHistory(t *testing.T) {
 	if len(latest.Quotas) != 2 || latest.Quotas[0].Name != "session" || latest.Quotas[0].Used != 25 || latest.Quotas[1].Name != "weekly" || latest.Quotas[1].Used != 60 {
 		t.Fatalf("legacy quotas = %+v", latest.Quotas)
 	}
-	perQuota, err := s.QueryOllamaLatestPerQuota()
-	if err != nil || len(perQuota) != 2 || perQuota[0].Name != "session" || perQuota[1].Name != "weekly" {
-		t.Fatalf("latest per quota = %+v, %v", perQuota, err)
-	}
 	history, err := s.QueryOllamaRange(now.Add(-2*time.Hour), now.Add(time.Hour))
 	if err != nil || len(history) != 3 || history[0].Quotas[0].Name != "monthly" || len(history[2].Quotas) != 2 {
 		t.Fatalf("history after switch = %+v, %v", history, err)

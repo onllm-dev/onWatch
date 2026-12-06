@@ -299,26 +299,6 @@ func TestParseOllamaUsageRejectsInvalidHistory(t *testing.T) {
 	}
 }
 
-func TestOllamaApplyResetAnchorPreservesProviderReset(t *testing.T) {
-	balance, err := ParseOllamaBalance([]byte(testCreditBalance))
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap := BuildOllamaSnapshot(balance, nil, nil, "", testOllamaTime(t, "2026-10-01T00:00:00Z"))
-	anchor := testOllamaTime(t, "2026-09-20T03:04:05Z")
-	snap.ApplyResetAnchor(anchor)
-	if q := snap.Quotas[0]; q.ResetsAt == nil || !q.ResetsAt.Equal(testOllamaTime(t, "2026-10-15T09:30:00Z")) {
-		t.Fatalf("overrode authoritative reset: %+v", q)
-	}
-	snap.Quotas[0].ResetsAt = nil // historical quota, no official reset
-	snap.ApplyResetAnchor(anchor)
-	if q := snap.Quotas[0]; q.ResetsAt == nil || !q.ResetsAt.Equal(testOllamaTime(t, "2026-10-20T03:04:05Z")) {
-		t.Fatalf("historical fallback reset: %+v", q)
-	}
-	var nilSnap *OllamaSnapshot
-	nilSnap.ApplyResetAnchor(anchor)
-}
-
 func TestOllamaResetDayBeyondEndOfMonth(t *testing.T) {
 	now := testOllamaTime(t, "2026-09-10T00:00:00Z")
 	anchor := OllamaResetAnchor(31, nil, now)
