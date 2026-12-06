@@ -93,6 +93,18 @@ describe('quota detail modal', () => {
     expect(document.activeElement).toBe(document.getElementById('modal-close'));
   });
 
+  it('opens the Gemini modal from Gemini state and fetches Gemini data', () => {
+    State.currentQuotas['gemini-pro'] = { ...antigravityQuota, modelId: 'pro' };
+
+    openAntigravityModal('pro', 'gemini');
+
+    expect(document.getElementById('detail-modal').hidden).toBe(false);
+    expect(document.getElementById('modal-title').textContent).toBe('Gemini Pro');
+    const urls = fetch.mock.calls.map(([url]) => String(url));
+    expect(urls.some(u => u.includes('/api/history?') && u.includes('provider=gemini'))).toBe(true);
+    expect(urls.some(u => u.includes('provider=antigravity'))).toBe(false);
+  });
+
   it('closes by setting hidden and hands focus back to the opener', () => {
     const modal = document.getElementById('detail-modal');
     showDetailModal(modal);

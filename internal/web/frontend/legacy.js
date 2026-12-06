@@ -2883,7 +2883,8 @@ function getQuotaStatus(percent) {
 
 // Antigravity quota detail modal
 function openAntigravityModal(groupKey, providerOverride) {
-  const key = `antigravity-${groupKey}`;
+  const provider = providerOverride === 'gemini' ? 'gemini' : 'antigravity';
+  const key = `${provider}-${groupKey}`;
   const data = State.currentQuotas[key];
   if (!data) return;
 
@@ -2929,15 +2930,16 @@ function openAntigravityModal(groupKey, providerOverride) {
 
   showDetailModal(modal);
 
-  loadAntigravityModalChart(groupKey);
-  loadAntigravityModalCycles(groupKey);
+  if (provider === 'gemini') {
+    loadGeminiModalChart(groupKey);
+  } else {
+    loadAntigravityModalChart(groupKey);
+  }
+  loadAntigravityModalCycles(groupKey, provider);
 }
 
 async function loadAntigravityModalChart(groupKey) {
   const range = State.currentRange || '6h';
-  const rangeKey = range.toLowerCase();
-  const timeUnit = ['7d', '30d', '15d'].includes(rangeKey) ? 'day' : 'hour';
-  const colors = getThemeColors();
   try {
     const res = await authFetch(`${API_BASE}/api/history?range=${range}&provider=antigravity`);
     if (!res.ok) return;
@@ -2950,46 +2952,71 @@ async function loadAntigravityModalChart(groupKey) {
     const modelDataset = data.datasets.find(ds => ds.modelId === groupKey);
     if (!modelDataset) return;
 
-    if (State.modalChart) State.modalChart.destroy();
-
     const labels = data.labels || [];
     const rawData = (modelDataset.data || []).map((y, i) => ({ x: new Date(labels[i]), y }));
-    const processed = processDataWithGaps(rawData, range);
-    const borderColor = '#6e40c9';
-
-    State.modalChart = new Chart(ctx, {
-      type: 'line',
-      data: {
-        datasets: [{
-          label: modelDataset.label || groupKey,
-          data: processed.data,
-          borderColor: borderColor,
-          backgroundColor: 'rgba(110, 64, 201, 0.1)',
-          tension: 0.3,
-          borderWidth: 2.5,
-          pointRadius: processed.pointRadii,
-          pointHoverRadius: 5,
-          fill: true,
-          spanGaps: true,
-          segment: getSegmentStyle(processed.gapSegments, borderColor)
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { type: 'time', time: { unit: timeUnit, displayFormats: { minute: 'HH:mm', hour: ['7d', '30d', '15d', '24h', '3d'].includes(rangeKey) ? 'MMM d, HH:mm' : 'HH:mm', day: 'MMM d' } }, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text, maxTicksLimit: 6, source: 'auto' }, title: { display: true, text: 'Time', color: colors.text } },
-          y: { beginAtZero: true, max: 100, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text }, title: { display: true, text: 'Usage %', color: colors.text } }
-        }
-      }
-    });
+    renderPercentModalChart(ctx, modelDataset.label || groupKey, rawData, range);
   } catch (err) { /* modal chart error - non-critical */ }
 }
 
-async function loadAntigravityModalCycles(groupKey) {
+// renderPercentModalChart draws a single 0-100% usage line into the detail
+// modal. rawData is [{x: Date, y: percent}].
+function renderPercentModalChart(ctx, label, rawData, range) {
+  const rangeKey = range.toLowerCase();
+  const timeUnit = ['7d', '30d', '15d'].includes(rangeKey) ? 'day' : 'hour';
+  const colors = getThemeColors();
+  if (State.modalChart) State.modalChart.destroy();
+  const processed = processDataWithGaps(rawData, range);
+  const borderColor = '#6e40c9';
+
+  State.modalChart = new Chart(ctx, {
+    type: 'line',
+    data: {
+      datasets: [{
+        label,
+        data: processed.data,
+        borderColor: borderColor,
+        backgroundColor: 'rgba(110, 64, 201, 0.1)',
+        tension: 0.3,
+        borderWidth: 2.5,
+        pointRadius: processed.pointRadii,
+        pointHoverRadius: 5,
+        fill: true,
+        spanGaps: true,
+        segment: getSegmentStyle(processed.gapSegments, borderColor)
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { type: 'time', time: { unit: timeUnit, displayFormats: { minute: 'HH:mm', hour: ['7d', '30d', '15d', '24h', '3d'].includes(rangeKey) ? 'MMM d, HH:mm' : 'HH:mm', day: 'MMM d' } }, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text, maxTicksLimit: 6, source: 'auto' }, title: { display: true, text: 'Time', color: colors.text } },
+        y: { beginAtZero: true, max: 100, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text }, title: { display: true, text: 'Usage %', color: colors.text } }
+      }
+    }
+  });
+}
+
+// Gemini history is an array of {capturedAt, <familyId>: usagePercent}.
+async function loadGeminiModalChart(familyId) {
+  const range = State.currentRange || '6h';
   try {
-    const res = await authFetch(`${API_BASE}/api/cycle-overview?groupBy=${groupKey}&provider=antigravity`);
+    const res = await authFetch(`${API_BASE}/api/history?range=${range}&provider=gemini`);
+    if (!res.ok) return;
+    const rows = await res.json();
+    const ctx = document.getElementById('modal-chart')?.getContext('2d');
+    if (!ctx || !Array.isArray(rows)) return;
+    const rawData = rows
+      .filter(row => typeof row[familyId] === 'number')
+      .map(row => ({ x: new Date(row.capturedAt), y: row[familyId] }));
+    if (rawData.length === 0) return;
+    renderPercentModalChart(ctx, geminiDisplayNames[familyId] || familyId, rawData, range);
+  } catch (err) { /* modal chart error - non-critical */ }
+}
+
+async function loadAntigravityModalCycles(groupKey, provider = 'antigravity') {
+  try {
+    const res = await authFetch(`${API_BASE}/api/cycle-overview?groupBy=${encodeURIComponent(groupKey)}&provider=${provider}`);
     if (!res.ok) return;
     const data = await res.json();
     const tbody = document.getElementById('modal-cycles-tbody');

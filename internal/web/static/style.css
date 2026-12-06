@@ -4116,8 +4116,10 @@ body.accounts-overview-mode #sessions-section {
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  background: var(--accent-red);
-  color: white;
+  /* White text needs a deep red: #DC2626 is 4.8:1, #B91C1C (dark) 6.5:1.
+     The theme --accent-red is 2.8:1 under white in dark mode. */
+  background: #DC2626;
+  color: #fff;
   font-size: 10px;
   font-weight: 600;
   border-radius: var(--radius-full);
@@ -4549,9 +4551,8 @@ body.accounts-overview-mode #sessions-section {
    rest (currently Mistral). Shown once on the provider page and always in its
    settings window. */
 .provider-intro {
-  background: var(--surface-card);
+  background: var(--accent-teal-muted);
   border: 1px solid var(--border-default);
-  border-left: 3px solid var(--accent-teal);
   border-radius: var(--radius-md);
   padding: 14px 16px;
   margin: 0 0 16px;
@@ -4602,3 +4603,5 @@ body.accounts-overview-mode #sessions-section {
 [data-theme="dark"] .settings-tab.active:hover {
   background: var(--surface-card);
 }
+
+[data-theme="dark"] .notification-badge { background: #B91C1C; }
