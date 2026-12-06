@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -156,6 +157,80 @@ func TestAnthropicPlanOnlyQuotaStaysOnItsAccount(t *testing.T) {
 		t.Error("Max lost its Fable cycle")
 	}
 }
+
+// The login behind an account can change plan (or ~/.claude can be signed in
+// to another login). A quota the newest API poll no longer reports, whose own
+// window has already ended, is gone: it must not linger as a card. A quota
+// the newest poll merely omits while its window still runs is kept.
+func TestAnthropicLatestPerQuotaDropsQuotaTheNewestAPIPollNoLongerReports(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	ended := now.Add(-20 * time.Hour)
+	running := now.Add(2 * 24 * time.Hour)
+	fiveReset := now.Add(2 * time.Hour)
+	for _, snap := range []*api.AnthropicSnapshot{
+		{CapturedAt: now.Add(-30 * time.Hour), RawJSON: `{}`, Quotas: []api.AnthropicQuota{
+			{Name: "five_hour", Utilization: 50, ResetsAt: &fiveReset},
+			{Name: "seven_day_scoped_fable", Utilization: 0, ResetsAt: &ended},
+			{Name: "seven_day_sonnet", Utilization: 12, ResetsAt: &running},
+		}},
+		{CapturedAt: now.Add(-time.Hour), RawJSON: `{}`, Quotas: []api.AnthropicQuota{
+			{Name: "five_hour", Utilization: 30, ResetsAt: &fiveReset},
+		}},
+		// A statusline sample never carries API-only quotas, so it says
+		// nothing about them.
+		{CapturedAt: now.Add(-time.Minute), RawJSON: `{"_source":"statusline"}`, Quotas: []api.AnthropicQuota{
+			{Name: "five_hour", Utilization: 31, ResetsAt: &fiveReset},
+		}},
+	} {
+		if _, err := s.InsertAnthropicSnapshot(snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest, err := s.QueryAnthropicLatestPerQuota()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, q := range latest {
+		got[q.Name] = q.Utilization
+	}
+	if _, ok := got["seven_day_scoped_fable"]; ok {
+		t.Errorf("Weekly Fable is still shown after the newest API poll dropped it and its window ended: %v", got)
+	}
+	if got["seven_day_sonnet"] != 12 || got["five_hour"] != 31 {
+		t.Errorf("latest = %v, want five_hour 31 and the still-running Sonnet bucket", got)
+	}
+}
+
+func TestRememberAnthropicConfigDir(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := 0; i < maxAnthropicConfigDirs+2; i++ {
+		if err := s.RememberAnthropicConfigDir("/p/" + itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RememberAnthropicConfigDir("/p/" + itoa(maxAnthropicConfigDirs+1)); err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := s.AnthropicConfigDirs()
+	if err != nil || len(dirs) != maxAnthropicConfigDirs {
+		t.Fatalf("dirs = %d, %v; want the newest %d", len(dirs), err, maxAnthropicConfigDirs)
+	}
+	if dirs[0] != "/p/2" || dirs[len(dirs)-1] != "/p/"+itoa(maxAnthropicConfigDirs+1) {
+		t.Errorf("dirs = %v..%v: the oldest must go first and a repeat must not be added", dirs[0], dirs[len(dirs)-1])
+	}
+}
+
+func itoa(n int) string { return fmt.Sprint(n) }
 
 func TestEnsureAnthropicAccountIdentity(t *testing.T) {
 	s, err := New(":memory:")

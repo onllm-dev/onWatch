@@ -768,7 +768,60 @@ func (s *Store) QueryAnthropicLatestPerQuotaForAccount(accountID int64) ([]Anthr
 		}
 		results = append(results, q)
 	}
-	return results, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return s.dropQuotasTheNewestAPIPollLacks(accountID, cutoff, results)
+}
+
+// dropQuotasTheNewestAPIPollLacks removes API-only quotas the account no
+// longer has: the newest API poll did not report them and their own window
+// has already ended (a plan change, or another login in ~/.claude). Only an
+// API poll is evidence of absence; a statusline sample never carries these
+// quotas. A quota the newest poll omits while its window still runs is kept.
+func (s *Store) dropQuotasTheNewestAPIPollLacks(accountID int64, cutoff string, quotas []AnthropicLatestQuota) ([]AnthropicLatestQuota, error) {
+	var newestID int64
+	var newestAt string
+	err := s.db.QueryRow(
+		`SELECT id, captured_at FROM anthropic_snapshots
+		 WHERE account_id = ? AND captured_at >= ? AND instr(raw_json, '`+anthropicStatuslineMarker+`') = 0
+		 ORDER BY captured_at DESC, id DESC LIMIT 1`, s.anthropicAccount(accountID), cutoff,
+	).Scan(&newestID, &newestAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return quotas, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the newest Anthropic API poll: %w", err)
+	}
+	newest, _ := time.Parse(time.RFC3339Nano, newestAt)
+	rows, err := s.db.Query(`SELECT quota_name FROM anthropic_quota_values WHERE snapshot_id = ?`, newestID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the newest Anthropic API poll quotas: %w", err)
+	}
+	reported := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("failed to scan the newest Anthropic API poll quotas: %w", err)
+		}
+		reported[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	kept := quotas[:0]
+	for _, q := range quotas {
+		gone := q.Source == "api" && !reported[q.Name] && q.CapturedAt.Before(newest) &&
+			q.ResetsAt != nil && q.ResetsAt.Before(now)
+		if !gone {
+			kept = append(kept, q)
+		}
+	}
+	return kept, nil
 }
 
 // LastAnthropicAPISnapshot returns when the most recent snapshot sourced from

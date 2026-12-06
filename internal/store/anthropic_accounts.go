@@ -107,6 +107,51 @@ func (s *Store) setAnthropicAccountIdentity(id int64, externalID, label string) 
 	return nil
 }
 
+// anthropicConfigDirsSetting lists the Claude config dirs other than ~/.claude
+// that onWatch has seen a session in, so their logins can be polled after a
+// restart before any new statusline sample arrives. The dirs are local paths
+// and never leave the machine through the API.
+const anthropicConfigDirsSetting = "anthropic_config_dirs"
+
+// maxAnthropicConfigDirs bounds the list; the oldest entry goes first.
+const maxAnthropicConfigDirs = 20
+
+// AnthropicConfigDirs returns the remembered Claude config dirs, oldest first.
+func (s *Store) AnthropicConfigDirs() ([]string, error) {
+	raw, err := s.GetSetting(anthropicConfigDirsSetting)
+	if err != nil || raw == "" {
+		return nil, err
+	}
+	var dirs []string
+	if err := json.Unmarshal([]byte(raw), &dirs); err != nil {
+		return nil, nil // a damaged list is rebuilt from new sessions
+	}
+	return dirs, nil
+}
+
+// RememberAnthropicConfigDir adds dir to the remembered list. It writes only
+// when the dir is new.
+func (s *Store) RememberAnthropicConfigDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	dirs, err := s.AnthropicConfigDirs()
+	if err != nil {
+		return err
+	}
+	for _, d := range dirs {
+		if d == dir {
+			return nil
+		}
+	}
+	dirs = append(dirs, dir)
+	if len(dirs) > maxAnthropicConfigDirs {
+		dirs = dirs[len(dirs)-maxAnthropicConfigDirs:]
+	}
+	data, _ := json.Marshal(dirs)
+	return s.SetSetting(anthropicConfigDirsSetting, string(data))
+}
+
 // QueryAnthropicAccounts lists every Claude login with its newest snapshot
 // time, the System default first. Rows are kept forever; callers filter by
 // LastSeenAt.
