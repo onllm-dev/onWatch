@@ -28,7 +28,16 @@ Fail-closed guarantees:
 
 ## Client IP and rate limiting
 
-onWatch reads `X-Forwarded-For` / `X-Real-Ip` only when the request's direct TCP peer is loopback or inside `ONWATCH_TRUSTED_PROXY_CIDRS`. For any other peer those headers are ignored and the client is the TCP peer, so an attacker cannot spoof an address to dodge the login rate limiter or an IP whitelist. When the headers are trusted, `X-Forwarded-For` is walked right to left and trusted proxy hops are skipped, so a client-supplied prefix cannot win.
+onWatch reads `X-Forwarded-For` / `X-Real-Ip` only when the request's direct TCP peer is loopback or inside `ONWATCH_TRUSTED_PROXY_CIDRS`. For any other peer those headers are ignored and the client is the TCP peer. When the headers are trusted, `X-Forwarded-For` is walked right to left and trusted proxy hops are skipped, so a client-supplied prefix cannot win. Hops written as `ip:port` or `[v6]:port` (Azure Application Gateway, IIS ARR) are accepted. `X-Forwarded-For` takes precedence over `X-Real-Ip`.
+
+The login rate limiter keys on this address. It cannot be spoofed only if every trusted proxy appends to or overwrites `X-Forwarded-For`. A proxy that passes the client's `X-Forwarded-For` through unchanged lets the client choose its address, even if the proxy also sets `X-Real-Ip`, because `X-Forwarded-For` wins. With nginx, set both:
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Real-IP $remote_addr;
+```
+
+Traefik and Caddy append to or replace `X-Forwarded-For` by default; verify custom setups.
 
 This applies in both auth modes. A reverse proxy on the same host (loopback) is trusted automatically; a proxy on another host must have its address in `ONWATCH_TRUSTED_PROXY_CIDRS` even when `ONWATCH_AUTH_MODE=local`. In `local` mode an invalid list is logged and ignored, so no remote proxy is trusted.
 
