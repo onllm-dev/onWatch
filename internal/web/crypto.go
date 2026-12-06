@@ -203,7 +203,12 @@ func reEncryptSMTPPassword(store interface {
 	// and encrypted it a second time - after which ConfigureSMTP decrypted only
 	// the outer layer and handed the inner ciphertext to the mail server.
 	plaintext, err := decryptStoredSecret(encryptedPass, oldKey)
-	if err != nil {
+	if err == nil {
+		// Older releases also re-encrypted the stored value on every
+		// Settings save, so peel any further old-key layers before
+		// re-keying; they would be unreachable under the new key.
+		plaintext, _, _ = notify.DecryptSMTPPassword(plaintext, oldKey, "")
+	} else {
 		// Unreadable with the old key: either already re-keyed by a previous
 		// (perhaps retried) password change, or never encrypted at all.
 		if _, newErr := decryptStoredSecret(encryptedPass, newKey); newErr == nil {

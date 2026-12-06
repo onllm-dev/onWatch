@@ -470,6 +470,40 @@ func TestReEncryptSMTPPassword_DoesNotDoubleEncryptStoredCiphertext(t *testing.T
 	}
 }
 
+// A value already nested by the old Settings re-save bug must be peeled fully
+// with the old key. Re-keying only the outer layer would leave old-key layers
+// under the new key, where ConfigureSMTP could no longer reach them.
+func TestReEncryptSMTPPassword_PeelsNestedOldKeyLayers(t *testing.T) {
+	setTestEncryptionSalt(t, []byte("abcdefghijklmnop"))
+	store := newMemorySettingStore()
+
+	oldKey := DeriveEncryptionKey("old-hash", nil)
+	newKey := DeriveEncryptionKey("new-hash", nil)
+
+	stored := "fake-nested-secret"
+	for i := 0; i < 3; i++ {
+		var err error
+		if stored, err = notify.Encrypt(stored, oldKey); err != nil {
+			t.Fatalf("Encrypt() error = %v", err)
+		}
+	}
+	store.settings["smtp"] = `{"host":"smtp.example.com","password":"` + stored + `"}`
+
+	if errs := ReEncryptAllData(store, "old-hash", "new-hash"); len(errs) != 0 {
+		t.Fatalf("ReEncryptAllData() errors = %v, want none", errs)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal([]byte(store.settings["smtp"]), &got); err != nil {
+		t.Fatalf("failed to parse updated smtp setting: %v", err)
+	}
+	ciphertext, _ := got["password"].(string)
+	plaintext, err := notify.Decrypt(ciphertext, newKey)
+	if err != nil || plaintext != "fake-nested-secret" {
+		t.Fatalf("re-keyed password should be one new-key layer over the plaintext, got %q (err %v)", plaintext, err)
+	}
+}
+
 // A password saved before encryption existed is plaintext and must simply be
 // encrypted with the new key.
 func TestReEncryptSMTPPassword_EncryptsLegacyPlaintext(t *testing.T) {

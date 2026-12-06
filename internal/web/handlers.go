@@ -7955,7 +7955,12 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// If password is empty, preserve the existing password
+		// A blank password keeps the stored value byte for byte. The dashboard
+		// never receives the password, so every save that does not retype it
+		// arrives blank. The stored value is already ciphertext (bare
+		// notify.Encrypt output, with no "enc:" prefix), so it must not be
+		// encrypted again: each extra layer reached the mail server as the
+		// password ("500 5.5.2 Line too long").
 		if smtp.Password == "" {
 			existingJSON, _ := h.store.GetSetting("smtp")
 			if existingJSON != "" {
@@ -7966,10 +7971,8 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		}
-
-		// Encrypt SMTP password using admin password hash as key
-		if smtp.Password != "" && !IsEncryptedValue(smtp.Password) {
+		} else {
+			// A typed password is always plaintext: encrypt it exactly once.
 			encryptionKey := DeriveEncryptionKey(h.sessions.passwordHash, nil)
 			encryptedPass, err := notify.Encrypt(smtp.Password, encryptionKey)
 			if err != nil {
