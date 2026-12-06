@@ -157,3 +157,107 @@ func TestAnthropicTracker_Process_OlderSampleDoesNotInflateDelta(t *testing.T) {
 		t.Fatalf("peak = %v, want 43", cycle.PeakUtilization)
 	}
 }
+
+// A legitimately late sample lags the newest one by at most the statusline
+// staleness window. A larger lag means the wall clock stepped backward (NTP or
+// RTC correction): skipping those samples would freeze tracking, and reset
+// detection, until real time caught up with the pre-step clock.
+func TestAnthropicTracker_Process_BackwardClockStepDoesNotSuppressSamples(t *testing.T) {
+	t.Parallel()
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer s.Close()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ahead := now.Add(2 * time.Hour) // the clock ran 2h fast, then was corrected
+	resetsAt := now.Add(3 * time.Hour)
+	nextResetsAt := resetsAt.Add(5 * time.Hour)
+
+	tr := NewAnthropicTracker(s, nil)
+	resets := 0
+	tr.SetOnReset(func(string) { resets++ })
+
+	if err := tr.Process(makeAnthropicSnapshot(ahead, "five_hour", 10, &resetsAt)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	// After the correction, samples carry real time again.
+	if err := tr.Process(makeAnthropicSnapshot(now, "five_hour", 25, &resetsAt)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	cycle, err := s.QueryActiveAnthropicCycle("five_hour")
+	if err != nil || cycle == nil {
+		t.Fatalf("QueryActiveAnthropicCycle = %v, %v", cycle, err)
+	}
+	if cycle.PeakUtilization != 25 || cycle.TotalDelta != 15 {
+		t.Fatalf("after the step: peak=%v delta=%v, want 25 and 15", cycle.PeakUtilization, cycle.TotalDelta)
+	}
+	// A real reset right after the step is still detected.
+	if err := tr.Process(makeAnthropicSnapshot(now.Add(time.Minute), "five_hour", 2, &nextResetsAt)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if resets != 1 {
+		t.Fatalf("resets = %d, want 1", resets)
+	}
+
+	// Restart variant: a fresh tracker must not keep a cycle created under the
+	// fast clock (cycle_start in the future) open against current samples.
+	s2, err := store.New(":memory:")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer s2.Close()
+	if err := NewAnthropicTracker(s2, nil).Process(makeAnthropicSnapshot(ahead, "five_hour", 10, &resetsAt)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	restarted := NewAnthropicTracker(s2, nil)
+	restartResets := 0
+	restarted.SetOnReset(func(string) { restartResets++ })
+	if err := restarted.Process(makeAnthropicSnapshot(now, "five_hour", 30, &resetsAt)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if err := restarted.Process(makeAnthropicSnapshot(now.Add(time.Minute), "five_hour", 3, &nextResetsAt)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if restartResets != 1 {
+		t.Fatalf("resets after restart = %d, want 1", restartResets)
+	}
+	history, err := s2.QueryAnthropicCycleHistory("five_hour")
+	if err != nil || len(history) != 1 {
+		t.Fatalf("closed cycles after restart = %v (%v), want 1", len(history), err)
+	}
+	if history[0].PeakUtilization != 30 {
+		t.Fatalf("closed cycle peak = %v, want 30", history[0].PeakUtilization)
+	}
+}
+
+// The reorder window follows the configured statusline staleness: with a 30
+// minute window, a sample 10 minutes behind is still a late replay.
+func TestAnthropicTracker_Process_ReorderWindowIsConfigurable(t *testing.T) {
+	t.Parallel()
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer s.Close()
+
+	base := time.Now().UTC().Truncate(time.Second)
+	oldResets := base.Add(30 * time.Minute)
+	newResets := oldResets.Add(5 * time.Hour)
+
+	tr := NewAnthropicTracker(s, nil)
+	tr.SetReorderWindow(30 * time.Minute)
+	resets := 0
+	tr.SetOnReset(func(string) { resets++ })
+
+	if err := tr.Process(makeAnthropicSnapshot(base.Add(10*time.Minute), "five_hour", 1, &newResets)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if err := tr.Process(makeAnthropicSnapshot(base, "five_hour", 80, &oldResets)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if resets != 0 {
+		t.Fatalf("resets = %d, want 0 for a replay inside the window", resets)
+	}
+}

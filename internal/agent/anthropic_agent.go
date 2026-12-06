@@ -199,7 +199,7 @@ func (a *AnthropicAgent) SetCredentialsRefresh(fn CredentialsRefreshFunc) {
 // Must be called explicitly - not enabled by default to avoid test interference.
 func (a *AnthropicAgent) EnableStatuslineBridge() {
 	a.statuslinePath = StatuslineDataPath()
-	a.statuslineStaleness = statuslineStalenessDefault
+	a.SetStatuslineStaleness(statuslineStalenessDefault)
 	a.apiPollCycleInterval = 10 // default: full API poll every 10 cycles
 }
 
@@ -279,8 +279,14 @@ func (a *AnthropicAgent) SetAPIPollingDisabled(disabled bool) {
 
 // SetStatuslineStaleness sets the maximum age of the statusline file before
 // falling back to API polling. Overrides the default (5 minutes).
+//
+// The staleness window also bounds how late a statusline sample can arrive,
+// so it becomes the tracker's reorder window. Call it before Run.
 func (a *AnthropicAgent) SetStatuslineStaleness(d time.Duration) {
 	a.statuslineStaleness = d
+	if a.tracker != nil {
+		a.tracker.SetReorderWindow(d)
+	}
 }
 
 // SetCCDetectionEnabled controls whether the agent checks if Claude Code is
@@ -814,7 +820,10 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 			// The statusline path is a successful refresh even when the OAuth
 			// API later fails this cycle: freshness is what the record means.
 			pollSucceeded("anthropic", "")
-			if a.tracker != nil {
+			// Only new data goes to the tracker. The unchanged sample was
+			// processed when it was stored; replaying it is older than any API
+			// sample since, and re-runs reset detection on stale data.
+			if a.tracker != nil && inserted {
 				if err := a.tracker.Process(snapshot); err != nil {
 					a.logger.Error("Anthropic tracker processing failed", "error", err)
 				}

@@ -24,7 +24,23 @@ type AnthropicTracker struct {
 	lastCaptured map[string]time.Time
 	hasLast      bool
 
+	// reorderWindow is the largest lag a legitimately late sample can have
+	// behind the newest one (see isLateSample).
+	reorderWindow time.Duration
+
 	onReset func(quotaName string) // called when a quota reset is detected
+}
+
+// DefaultAnthropicReorderWindow is the default reorder window. It matches the
+// agent's default statusline staleness window.
+const DefaultAnthropicReorderWindow = 5 * time.Minute
+
+// SetReorderWindow sets the reorder window to the agent's statusline staleness
+// window. Call it before processing starts. Non-positive values are ignored.
+func (t *AnthropicTracker) SetReorderWindow(d time.Duration) {
+	if d > 0 {
+		t.reorderWindow = d
+	}
 }
 
 // SetOnReset registers a callback that is invoked when a quota reset is detected.
@@ -58,6 +74,8 @@ func NewAnthropicTracker(store *store.Store, logger *slog.Logger) *AnthropicTrac
 		lastValues:   make(map[string]float64),
 		lastResets:   make(map[string]string),
 		lastCaptured: make(map[string]time.Time),
+
+		reorderWindow: DefaultAnthropicReorderWindow,
 	}
 }
 
@@ -73,6 +91,22 @@ func (t *AnthropicTracker) Process(snapshot *api.AnthropicSnapshot) error {
 	return nil
 }
 
+// isLateSample reports whether a sample captured at capturedAt is a late
+// arrival relative to ref, the newest time already accounted for.
+//
+// Late samples are statusline snapshots stamped with the file mtime. The agent
+// only uses a statusline file younger than the staleness window, and API
+// samples are stamped with the poll time, so a genuine late sample lags ref by
+// at most that window. A larger lag can only mean the wall clock stepped
+// backward, and such a sample is processed (re-anchoring the order) rather
+// than skipped: otherwise every sample, and reset detection with it, would be
+// dropped until real time caught up. A smaller backward step still skips
+// samples, but for no longer than the window.
+func (t *AnthropicTracker) isLateSample(capturedAt, ref time.Time) bool {
+	lag := ref.Sub(capturedAt)
+	return lag > 0 && lag <= t.reorderWindow
+}
+
 // processQuota handles cycle detection and tracking for a single Anthropic quota.
 // Reset detection uses two methods:
 // 1. Time-based: If the stored cycle's ResetsAt has passed, the cycle should have ended
@@ -86,14 +120,15 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 		return fmt.Errorf("failed to query active cycle: %w", err)
 	}
 
-	// Skip a sample older than one already processed, or older than the active
-	// cycle (which also covers a restart, when lastCaptured is empty). Read as
-	// current, a pre-reset sample's old resets_at looks like another reset and
-	// reopens the previous window, and a lower stale value inflates the delta.
-	if last, ok := t.lastCaptured[quotaName]; ok && capturedAt.Before(last) {
+	// Skip a late sample: one older than a sample already processed, or than
+	// the active cycle (which also covers a restart, when lastCaptured is
+	// empty). Read as current, a pre-reset sample's old resets_at looks like
+	// another reset and reopens the previous window, and a lower stale value
+	// inflates the delta.
+	if last, ok := t.lastCaptured[quotaName]; ok && t.isLateSample(capturedAt, last) {
 		return nil
 	}
-	if cycle != nil && capturedAt.Before(cycle.CycleStart) {
+	if cycle != nil && t.isLateSample(capturedAt, cycle.CycleStart) {
 		return nil
 	}
 	t.lastCaptured[quotaName] = capturedAt
