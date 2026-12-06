@@ -403,6 +403,7 @@ func (s *Store) createTables() error {
 		-- Anthropic indexes
 		CREATE INDEX IF NOT EXISTS idx_anthropic_snapshots_captured ON anthropic_snapshots(captured_at);
 		CREATE INDEX IF NOT EXISTS idx_anthropic_quota_values_snapshot ON anthropic_quota_values(snapshot_id);
+		CREATE INDEX IF NOT EXISTS idx_anthropic_quota_values_name_snapshot ON anthropic_quota_values(quota_name, snapshot_id);
 		CREATE INDEX IF NOT EXISTS idx_anthropic_cycles_name_start ON anthropic_reset_cycles(quota_name, cycle_start);
 		CREATE INDEX IF NOT EXISTS idx_anthropic_cycles_name_active ON anthropic_reset_cycles(quota_name, cycle_end) WHERE cycle_end IS NULL;
 

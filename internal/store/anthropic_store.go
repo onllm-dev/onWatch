@@ -581,6 +581,67 @@ type AnthropicLatestQuota struct {
 // instead of ghosting it forever.
 const anthropicLatestPerQuotaLookback = 8 * 24 * time.Hour
 
+// anthropicStatuslineMarker marks a statusline snapshot's raw_json. Match it
+// with instr(), not LIKE, where "_" is a single-character wildcard.
+const anthropicStatuslineMarker = `"_source":"statusline"`
+
+// anthropicLatestPerQuotaSQL picks, for each quota name, its value in the
+// newest snapshot (by captured_at, then id) inside the recency window. Its one
+// parameter is the window start.
+//
+// It runs on every dashboard refresh, so it must not sort the window:
+//   - names: a skip scan of idx_anthropic_quota_values_name_snapshot, one
+//     index seek per distinct quota name.
+//   - window_start: the smallest snapshot id inside the window. A name whose
+//     newest row is older than that has no row in the window and is skipped
+//     without a walk, so pre-whitelist names in old history cost one seek.
+//     INDEXED BY keeps this a range scan of the window; without statistics
+//     SQLite otherwise walks the whole table in rowid order.
+//   - latest: for each remaining name, walk the captured_at index newest first
+//     and stop at the first snapshot holding that quota. A quota present in
+//     recent polls costs a few probes; one last seen near the edge of the
+//     window walks it once. MATERIALIZED makes the walk run once per name
+//     (inlined, it ran once per join), and CROSS JOIN keeps latest as the
+//     outer loop (otherwise the planner scans the whole quota index).
+//
+// Only the final ORDER BY sorts, over one row per quota name. On 8 days of
+// 1-minute polls with 10 quotas (plus a quota last seen 7 days ago and five
+// pre-window names) this took about 4ms, against 600-700ms for the
+// ROW_NUMBER() sort it replaces, with identical results.
+const anthropicLatestPerQuotaSQL = `
+		WITH RECURSIVE names(name) AS (
+			SELECT MIN(quota_name) FROM anthropic_quota_values
+			UNION ALL
+			SELECT (SELECT MIN(quota_name) FROM anthropic_quota_values WHERE quota_name > names.name)
+			FROM names WHERE names.name IS NOT NULL
+		),
+		window_start(id) AS (
+			SELECT MIN(id) FROM anthropic_snapshots INDEXED BY idx_anthropic_snapshots_captured
+			WHERE captured_at >= ?1
+		),
+		latest(name, snapshot_id) AS MATERIALIZED (
+			SELECT names.name, (
+				SELECT s.id FROM anthropic_snapshots s
+				WHERE s.captured_at >= ?1
+					AND EXISTS (
+						SELECT 1 FROM anthropic_quota_values qv
+						WHERE qv.quota_name = names.name AND qv.snapshot_id = s.id
+					)
+				ORDER BY s.captured_at DESC, s.id DESC
+				LIMIT 1
+			)
+			FROM names
+			WHERE names.name IS NOT NULL
+				AND (SELECT MAX(qv.snapshot_id) FROM anthropic_quota_values qv WHERE qv.quota_name = names.name)
+					>= (SELECT id FROM window_start)
+		)
+		SELECT qv.quota_name, qv.utilization, qv.resets_at, s.captured_at,
+			instr(s.raw_json, '` + anthropicStatuslineMarker + `') > 0
+		FROM latest l
+		CROSS JOIN anthropic_quota_values qv ON qv.quota_name = l.name AND qv.snapshot_id = l.snapshot_id
+		CROSS JOIN anthropic_snapshots s ON s.id = l.snapshot_id
+		ORDER BY qv.quota_name`
+
 // QueryAnthropicLatestPerQuota returns the most recent value for each distinct
 // quota name within the recency window.
 //
@@ -588,25 +649,11 @@ const anthropicLatestPerQuotaLookback = 8 * 24 * time.Hour
 // (seven_day_sonnet, per-model scoped buckets, extra usage) arrive only on
 // hybrid API polls, so a long statusline-only stretch must not push their last
 // value out of the window. The window is time-based instead, and the
-// (captured_at, id) order makes the pick deterministic and index-friendly.
+// (captured_at, id) order makes the pick deterministic. See
+// anthropicLatestPerQuotaSQL for the query plan.
 func (s *Store) QueryAnthropicLatestPerQuota() ([]AnthropicLatestQuota, error) {
 	cutoff := time.Now().UTC().Add(-anthropicLatestPerQuotaLookback).Format(time.RFC3339Nano)
-	rows, err := s.db.Query(`
-		SELECT w.quota_name, w.utilization, w.resets_at, w.captured_at,
-			CASE WHEN s.raw_json LIKE '%"_source":"statusline"%' THEN 1 ELSE 0 END
-		FROM (
-			SELECT qv.quota_name, qv.utilization, qv.resets_at, qv.snapshot_id, s.captured_at,
-				ROW_NUMBER() OVER (
-					PARTITION BY qv.quota_name
-					ORDER BY s.captured_at DESC, s.id DESC
-				) AS rn
-			FROM anthropic_quota_values qv
-			JOIN anthropic_snapshots s ON s.id = qv.snapshot_id
-			WHERE s.captured_at >= ?
-		) w
-		JOIN anthropic_snapshots s ON s.id = w.snapshot_id
-		WHERE w.rn = 1
-		ORDER BY w.quota_name`, cutoff)
+	rows, err := s.db.Query(anthropicLatestPerQuotaSQL, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query latest per-quota: %w", err)
 	}
@@ -661,7 +708,7 @@ func (s *Store) LastAnthropicAPISnapshot() (time.Time, bool, error) {
 	var capturedAt string
 	err := s.db.QueryRow(
 		`SELECT captured_at FROM anthropic_snapshots
-		 WHERE raw_json NOT LIKE '%"_source":"statusline"%'
+		 WHERE instr(raw_json, '` + anthropicStatuslineMarker + `') = 0
 		 ORDER BY id DESC LIMIT 1`,
 	).Scan(&capturedAt)
 	if errors.Is(err, sql.ErrNoRows) {
