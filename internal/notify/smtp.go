@@ -11,10 +11,12 @@ import (
 	"time"
 )
 
-// maxSMTPCredentialBytes bounds the size of the AUTH PLAIN initial response.
-// The SMTP command line is limited (512 bytes in RFC 5321) and oversized lines
-// are rejected by servers, for example "500 5.5.2 Line too long". A stored
-// password far beyond any real credential indicates a corrupt value.
+// maxSMTPCredentialBytes is a corruption guard, not a line-length fix. A
+// username plus password far beyond any real credential means the stored
+// value is damaged (for example still-nested ciphertext), so it is refused
+// locally instead of being sent. Credentials under the cap can still produce
+// an AUTH PLAIN line over the 512-byte RFC 5321 limit (base64 adds a third),
+// which a strict server rejects with "500 5.5.2 Line too long".
 const maxSMTPCredentialBytes = 2048
 
 // SMTPConfig holds SMTP connection settings.
@@ -444,6 +446,7 @@ func (m *SMTPMailer) authenticate(client *smtp.Client, encrypted bool) error {
 		}
 	}
 
+	// Corruption guard; see maxSMTPCredentialBytes.
 	if len(m.config.Username)+len(m.config.Password) > maxSMTPCredentialBytes {
 		return fmt.Errorf("SMTP username and password exceed %d bytes; re-enter the SMTP password", maxSMTPCredentialBytes)
 	}
