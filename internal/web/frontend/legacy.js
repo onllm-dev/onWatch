@@ -13171,9 +13171,9 @@ async function openProviderSettingsModal(providerKey) {
   // Build fields HTML (shared for non-Codex providers)
   let buildFieldsHTML = () => {
     if (config.fields.length === 0) {
-      return `<p style="color:var(--text-secondary);font-size:14px;margin:0">${config.desc}</p>`;
+      return `<p style="color:var(--text-secondary);font-size:var(--text-label);margin:0">${config.desc}</p>`;
     }
-    let html = `<p style="color:var(--text-secondary);font-size:13px;margin:0 0 20px">${config.desc}</p>`;
+    let html = `<p style="color:var(--text-secondary);font-size:var(--text-label);margin:0 0 20px">${config.desc}</p>`;
     html += '<div class="settings-fields">';
     config.fields.forEach(f => {
       html += '<div class="settings-field">';
@@ -13215,7 +13215,7 @@ async function openProviderSettingsModal(providerKey) {
 
   // For Codex, include profile management section
   if (providerKey === 'codex') {
-    let profilesHTML = '<div class="codex-modal-profiles"><h4 style="margin:0 0 12px;font-size:13px;color:var(--text-secondary)">Saved Profiles</h4>';
+    let profilesHTML = '<div class="codex-modal-profiles"><h4 style="margin:0 0 12px;font-size:var(--text-label);color:var(--text-secondary)">Saved Profiles</h4>';
     profilesHTML += '<div id="codex-profiles-list">Loading...</div>';
     profilesHTML += '</div>';
 
@@ -13232,18 +13232,18 @@ async function openProviderSettingsModal(providerKey) {
         // attributable; they have no profile file left to refresh or delete.
         const profiles = (Array.isArray(data.profiles) ? data.profiles : []).filter(profile => !profile.deletedAt);
         if (profiles.length === 0) {
-          profilesList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px;margin:0">No profiles saved. Save your first profile using the CLI: <code>onwatch codex profile save &lt;name&gt;</code></p>';
+          profilesList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label);margin:0">No profiles saved. Save your first profile using the CLI: <code>onwatch codex profile save &lt;name&gt;</code></p>';
         } else {
           let html = '';
           profiles.forEach(profile => {
             html += `<div class="codex-profile-item" style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border-light)">`;
             html += `<div>`;
             html += `<div style="font-weight:500">${escapeHtml(profile.name)}</div>`;
-            html += `<div style="font-size:12px;color:var(--text-secondary)">Active</div>`;
+            html += `<div style="font-size:var(--text-caption);color:var(--text-secondary)">Active</div>`;
             html += `</div>`;
             html += `<div style="display:flex;gap:8px">`;
-            html += `<button class="codex-profile-action-btn" data-action="refresh" data-name="${escapeHtml(profile.name)}" title="Refresh from current auth.json" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Refresh</button>`;
-            html += `<button class="codex-profile-action-btn" data-action="delete" data-name="${escapeHtml(profile.name)}" title="Delete profile" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
+            html += `<button class="codex-profile-action-btn" data-action="refresh" data-name="${escapeHtml(profile.name)}" title="Refresh from current auth.json" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Refresh</button>`;
+            html += `<button class="codex-profile-action-btn" data-action="delete" data-name="${escapeHtml(profile.name)}" title="Delete profile" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
             html += `</div></div>`;
           });
           profilesList.innerHTML = html;
@@ -13280,18 +13280,18 @@ async function openProviderSettingsModal(providerKey) {
           });
         }
       } else {
-        profilesList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">Failed to load profiles</p>';
+        profilesList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label)">Failed to load profiles</p>';
       }
     } catch (e) {
-      profilesList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">Failed to load profiles</p>';
+      profilesList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label)">Failed to load profiles</p>';
     }
   } else if (providerKey === 'minimax') {
     // MiniMax: account management UI (fully UI-driven, unlike Codex file-based profiles)
     let accountsHTML = '<div class="minimax-modal-accounts">';
-    accountsHTML += '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 16px">' + config.desc + '</p>';
+    accountsHTML += '<p style="color:var(--text-secondary);font-size:var(--text-label);margin:0 0 16px">' + config.desc + '</p>';
     accountsHTML += '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">';
-    accountsHTML += '<h4 style="margin:0;font-size:13px;color:var(--text-secondary)">Accounts</h4>';
-    accountsHTML += '<button id="minimax-add-account-btn" style="padding:4px 12px;font-size:12px;background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">+ Add Account</button>';
+    accountsHTML += '<h4 style="margin:0;font-size:var(--text-label);color:var(--text-secondary)">Accounts</h4>';
+    accountsHTML += '<button id="minimax-add-account-btn" style="padding:4px 12px;font-size:var(--text-caption);background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">+ Add Account</button>';
     accountsHTML += '</div>';
     accountsHTML += '<div id="minimax-accounts-list">Loading...</div>';
     accountsHTML += '<div id="minimax-add-form" hidden style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-inset)">';
@@ -13301,8 +13301,8 @@ async function openProviderSettingsModal(providerKey) {
     accountsHTML += '<div class="settings-field"><label for="minimax-new-region">Region</label><select id="minimax-new-region" class="settings-input"><option value="global">Global</option><option value="cn">China</option></select></div>';
     accountsHTML += '</div>';
     accountsHTML += '<div style="display:flex;gap:8px;margin-top:8px">';
-    accountsHTML += '<button id="minimax-save-new-btn" style="padding:4px 12px;font-size:12px;background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>';
-    accountsHTML += '<button id="minimax-cancel-new-btn" style="padding:4px 12px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>';
+    accountsHTML += '<button id="minimax-save-new-btn" style="padding:4px 12px;font-size:var(--text-caption);background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>';
+    accountsHTML += '<button id="minimax-cancel-new-btn" style="padding:4px 12px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>';
     accountsHTML += '</div></div>';
     accountsHTML += '</div>';
 
@@ -13343,7 +13343,7 @@ async function openProviderSettingsModal(providerKey) {
         const data = await res.json();
         const accounts = Array.isArray(data.accounts) ? data.accounts : [];
         if (accounts.length === 0) {
-          accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px;margin:0">No accounts configured. Add your first MiniMax account above.</p>';
+          accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label);margin:0">No accounts configured. Add your first MiniMax account above.</p>';
         } else {
           let html = '';
           accounts.forEach(account => {
@@ -13352,14 +13352,14 @@ async function openProviderSettingsModal(providerKey) {
             html += `<div class="minimax-account-item" style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border-light)">`;
             html += `<div style="flex:1">`;
             html += `<div style="font-weight:500">${escapeHtml(account.name)}</div>`;
-            html += `<div style="font-size:12px;color:var(--text-secondary)">${isDeleted ? 'Deleted' : regionLabel + ' - ' + (account.hasKey ? 'Key configured' : 'No key set')}</div>`;
+            html += `<div style="font-size:var(--text-caption);color:var(--text-secondary)">${isDeleted ? 'Deleted' : regionLabel + ' - ' + (account.hasKey ? 'Key configured' : 'No key set')}</div>`;
             html += `</div>`;
             html += `<div style="display:flex;gap:8px;align-items:center">`;
             if (!isDeleted) {
-              html += `<button class="minimax-acct-btn" data-action="edit" data-id="${account.id}" data-name="${escapeHtml(account.name)}" data-region="${escapeHtml(account.region || 'global')}" data-has-key="${account.hasKey}" title="Edit account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Edit</button>`;
-              html += `<button class="minimax-acct-btn" data-action="delete" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Delete account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
+              html += `<button class="minimax-acct-btn" data-action="edit" data-id="${account.id}" data-name="${escapeHtml(account.name)}" data-region="${escapeHtml(account.region || 'global')}" data-has-key="${account.hasKey}" title="Edit account" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Edit</button>`;
+              html += `<button class="minimax-acct-btn" data-action="delete" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Delete account" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
             } else {
-              html += `<button class="minimax-acct-btn" data-action="restore" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Restore account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--accent-teal,#0d9488)">Restore</button>`;
+              html += `<button class="minimax-acct-btn" data-action="restore" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Restore account" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--accent-teal,#0d9488)">Restore</button>`;
             }
             html += `</div></div>`;
           });
@@ -13398,13 +13398,13 @@ async function openProviderSettingsModal(providerKey) {
                 const hasKey = btn.dataset.hasKey === 'true';
                 item.innerHTML = `<div style="width:100%">
                   <div class="settings-fields" style="gap:8px">
-                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:12px">Name</label><input type="text" class="settings-input minimax-edit-name" value="${escapeHtml(currentName)}" /></div>
-                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:12px">API Key</label><input type="password" class="settings-input minimax-edit-key" placeholder="${hasKey ? 'Key configured - leave blank to keep' : 'Enter API key'}" autocomplete="off" /></div>
-                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:12px">Region</label><select class="settings-input minimax-edit-region"><option value="global"${currentRegion !== 'cn' ? ' selected' : ''}>Global</option><option value="cn"${currentRegion === 'cn' ? ' selected' : ''}>China</option></select></div>
+                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:var(--text-caption)">Name</label><input type="text" class="settings-input minimax-edit-name" value="${escapeHtml(currentName)}" /></div>
+                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:var(--text-caption)">API Key</label><input type="password" class="settings-input minimax-edit-key" placeholder="${hasKey ? 'Key configured - leave blank to keep' : 'Enter API key'}" autocomplete="off" /></div>
+                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:var(--text-caption)">Region</label><select class="settings-input minimax-edit-region"><option value="global"${currentRegion !== 'cn' ? ' selected' : ''}>Global</option><option value="cn"${currentRegion === 'cn' ? ' selected' : ''}>China</option></select></div>
                   </div>
                   <div style="display:flex;gap:8px;margin-top:8px">
-                    <button class="minimax-edit-save" data-id="${id}" style="padding:4px 12px;font-size:12px;background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>
-                    <button class="minimax-edit-cancel" style="padding:4px 12px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>
+                    <button class="minimax-edit-save" data-id="${id}" style="padding:4px 12px;font-size:var(--text-caption);background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>
+                    <button class="minimax-edit-cancel" style="padding:4px 12px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>
                   </div>
                 </div>`;
                 item.querySelector('.minimax-edit-cancel')?.addEventListener('click', () => openProviderSettingsModal('minimax'));
@@ -13434,18 +13434,18 @@ async function openProviderSettingsModal(providerKey) {
           });
         }
       } else {
-        accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">Failed to load accounts</p>';
+        accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label)">Failed to load accounts</p>';
       }
     } catch (e) {
-      accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">Failed to load accounts</p>';
+      accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label)">Failed to load accounts</p>';
     }
   } else if (providerKey === 'alibaba') {
     // Alibaba: account management UI (cookies-based, fully UI-driven)
     let accountsHTML = '<div class="alibaba-modal-accounts">';
-    accountsHTML += '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 16px">' + config.desc + '</p>';
+    accountsHTML += '<p style="color:var(--text-secondary);font-size:var(--text-label);margin:0 0 16px">' + config.desc + '</p>';
     accountsHTML += '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">';
-    accountsHTML += '<h4 style="margin:0;font-size:13px;color:var(--text-secondary)">Accounts</h4>';
-    accountsHTML += '<button id="alibaba-add-account-btn" style="padding:4px 12px;font-size:12px;background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">+ Add Account</button>';
+    accountsHTML += '<h4 style="margin:0;font-size:var(--text-label);color:var(--text-secondary)">Accounts</h4>';
+    accountsHTML += '<button id="alibaba-add-account-btn" style="padding:4px 12px;font-size:var(--text-caption);background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">+ Add Account</button>';
     accountsHTML += '</div>';
     accountsHTML += '<div id="alibaba-accounts-list">Loading...</div>';
     accountsHTML += '<div id="alibaba-add-form" hidden style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-inset)">';
@@ -13455,8 +13455,8 @@ async function openProviderSettingsModal(providerKey) {
     accountsHTML += '<div class="settings-field"><label for="alibaba-new-region">Region</label><input type="text" id="alibaba-new-region" class="settings-input" value="ap-southeast-1" placeholder="ap-southeast-1" autocomplete="off" /></div>';
     accountsHTML += '</div>';
     accountsHTML += '<div style="display:flex;gap:8px;margin-top:8px">';
-    accountsHTML += '<button id="alibaba-save-new-btn" style="padding:4px 12px;font-size:12px;background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>';
-    accountsHTML += '<button id="alibaba-cancel-new-btn" style="padding:4px 12px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>';
+    accountsHTML += '<button id="alibaba-save-new-btn" style="padding:4px 12px;font-size:var(--text-caption);background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>';
+    accountsHTML += '<button id="alibaba-cancel-new-btn" style="padding:4px 12px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>';
     accountsHTML += '</div></div>';
     accountsHTML += '</div>';
 
@@ -13497,7 +13497,7 @@ async function openProviderSettingsModal(providerKey) {
         const data = await res.json();
         const accounts = Array.isArray(data.accounts) ? data.accounts : [];
         if (accounts.length === 0) {
-          accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px;margin:0">No accounts configured. Add your first Alibaba account above.</p>';
+          accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label);margin:0">No accounts configured. Add your first Alibaba account above.</p>';
         } else {
           let html = '';
           accounts.forEach(account => {
@@ -13506,14 +13506,14 @@ async function openProviderSettingsModal(providerKey) {
             html += `<div class="alibaba-account-item" style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border-light)">`;
             html += `<div style="flex:1">`;
             html += `<div style="font-weight:500">${escapeHtml(account.name)}</div>`;
-            html += `<div style="font-size:12px;color:var(--text-secondary)">${isDeleted ? 'Deleted' : escapeHTML(regionLabel) + ' - ' + (account.hasCookies ? 'Cookies configured' : 'No cookies set')}</div>`;
+            html += `<div style="font-size:var(--text-caption);color:var(--text-secondary)">${isDeleted ? 'Deleted' : escapeHTML(regionLabel) + ' - ' + (account.hasCookies ? 'Cookies configured' : 'No cookies set')}</div>`;
             html += `</div>`;
             html += `<div style="display:flex;gap:8px;align-items:center">`;
             if (!isDeleted) {
-              html += `<button class="alibaba-acct-btn" data-action="edit" data-id="${account.id}" data-name="${escapeHtml(account.name)}" data-region="${escapeHtml(account.region || 'ap-southeast-1')}" data-has-key="${account.hasCookies}" title="Edit account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Edit</button>`;
-              html += `<button class="alibaba-acct-btn" data-action="delete" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Delete account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
+              html += `<button class="alibaba-acct-btn" data-action="edit" data-id="${account.id}" data-name="${escapeHtml(account.name)}" data-region="${escapeHtml(account.region || 'ap-southeast-1')}" data-has-key="${account.hasCookies}" title="Edit account" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Edit</button>`;
+              html += `<button class="alibaba-acct-btn" data-action="delete" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Delete account" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
             } else {
-              html += `<button class="alibaba-acct-btn" data-action="restore" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Restore account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--accent-teal,#0d9488)">Restore</button>`;
+              html += `<button class="alibaba-acct-btn" data-action="restore" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Restore account" style="padding:4px 8px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--accent-teal,#0d9488)">Restore</button>`;
             }
             html += `</div></div>`;
           });
@@ -13552,13 +13552,13 @@ async function openProviderSettingsModal(providerKey) {
                 const hasKey = btn.dataset.hasKey === 'true';
                 item.innerHTML = `<div style="width:100%">
                   <div class="settings-fields" style="gap:8px">
-                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:12px">Name</label><input type="text" class="settings-input alibaba-edit-name" value="${escapeHtml(currentName)}" /></div>
-                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:12px">Session Cookies</label><textarea class="settings-input alibaba-edit-key" rows="4" placeholder="${hasKey ? 'Cookies configured - leave blank to keep' : 'Paste cookies'}" autocomplete="off" spellcheck="false"></textarea></div>
-                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:12px">Region</label><input type="text" class="settings-input alibaba-edit-region" value="${escapeHtml(currentRegion)}" autocomplete="off" /></div>
+                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:var(--text-caption)">Name</label><input type="text" class="settings-input alibaba-edit-name" value="${escapeHtml(currentName)}" /></div>
+                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:var(--text-caption)">Session Cookies</label><textarea class="settings-input alibaba-edit-key" rows="4" placeholder="${hasKey ? 'Cookies configured - leave blank to keep' : 'Paste cookies'}" autocomplete="off" spellcheck="false"></textarea></div>
+                    <div class="settings-field" style="margin-bottom:4px"><label style="font-size:var(--text-caption)">Region</label><input type="text" class="settings-input alibaba-edit-region" value="${escapeHtml(currentRegion)}" autocomplete="off" /></div>
                   </div>
                   <div style="display:flex;gap:8px;margin-top:8px">
-                    <button class="alibaba-edit-save" data-id="${id}" style="padding:4px 12px;font-size:12px;background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>
-                    <button class="alibaba-edit-cancel" style="padding:4px 12px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>
+                    <button class="alibaba-edit-save" data-id="${id}" style="padding:4px 12px;font-size:var(--text-caption);background:var(--md-primary,#6750a4);color:#fff;border:none;border-radius:4px;cursor:pointer">Save</button>
+                    <button class="alibaba-edit-cancel" style="padding:4px 12px;font-size:var(--text-caption);background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Cancel</button>
                   </div>
                 </div>`;
                 item.querySelector('.alibaba-edit-cancel')?.addEventListener('click', () => openProviderSettingsModal('alibaba'));
@@ -13588,10 +13588,10 @@ async function openProviderSettingsModal(providerKey) {
           });
         }
       } else {
-        accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">Failed to load accounts</p>';
+        accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label)">Failed to load accounts</p>';
       }
     } catch (e) {
-      accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">Failed to load accounts</p>';
+      accountsList.innerHTML = '<p style="color:var(--text-secondary);font-size:var(--text-label)">Failed to load accounts</p>';
     }
   } else {
     const intro = providerKey === 'mistral' ? `<div class="provider-intro provider-intro-settings">${mistralIntroHTML('settings')}</div>` : '';
@@ -14220,7 +14220,7 @@ function setupPushNotifications() {
     var warning = document.createElement('div');
     warning.className = 'push-http-warning';
     warning.textContent = 'Requires HTTPS connection. Push notifications are unavailable over HTTP.';
-    warning.style.cssText = 'color: #dc2626; font-size: 11px; margin-top: 4px;';
+    warning.style.cssText = 'color: #dc2626; font-size: var(--text-caption); margin-top: 4px;';
     statusLabel.parentNode.appendChild(warning);
     return;
   }

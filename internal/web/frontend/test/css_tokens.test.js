@@ -190,3 +190,41 @@ describe('filled accent controls', () => {
     }
   });
 });
+
+// WCAG AA gate for the design tokens: every text token clears 4.5:1 on every
+// opaque surface of its theme, and text color rules never use a fill-only
+// token (plain teal or status hues fail 4.5:1 on light surfaces).
+describe('WCAG AA gate', () => {
+  const themes = { light: themeBlock(':root'), dark: themeBlock('[data-theme="dark"]') };
+  const surfaces = ['--surface-page', '--surface-card', '--surface-card-alt', '--surface-raised', '--surface-inset'];
+  const textTokens = [
+    '--text-primary', '--text-secondary', '--text-muted', '--accent-teal-ink',
+    '--accent-teal-text', '--accent-peach-text', '--accent-blue-text', '--accent-anthropic-text',
+    '--status-healthy-text', '--status-warning-text', '--status-danger-text',
+    '--status-critical-text', '--status-info-text',
+  ];
+
+  for (const [name, block] of Object.entries(themes)) {
+    it(`keeps every text token at 4.5:1 or more on every ${name} surface`, () => {
+      const failures = [];
+      for (const fg of textTokens) {
+        for (const bg of surfaces) {
+          const ratio = contrast(tokenValue(block, fg), tokenValue(block, bg));
+          if (ratio < 4.5) failures.push(`${fg} on ${bg}: ${ratio.toFixed(2)}:1`);
+        }
+      }
+      expect(failures).toEqual([]);
+    });
+  }
+
+  it('never colors text with a fill-only token', () => {
+    const fillOnly = /(?:^|[\s;{])color:\s*var\(--(?:accent-teal|accent-red|accent-peach|accent-blue|accent-anthropic|status-(?:healthy|warning|danger|critical|info))\)/gm;
+    expect(css.match(fillOnly) || []).toEqual([]);
+  });
+
+  it('sizes text only through the five type roles', () => {
+    expect(css.match(/font-size:\s*[0-9.]+px/g) || []).toEqual([]);
+    const roles = new Set([...css.matchAll(/font-size:\s*var\((--[a-z-]+)\)/g)].map((m) => m[1]));
+    expect([...roles].sort()).toEqual(['--text-body', '--text-caption', '--text-headline', '--text-label', '--text-section']);
+  });
+});
