@@ -117,7 +117,8 @@ func TestDefaultProviderTabLabel(t *testing.T) {
 	if defaultProviderTabLabel("api-integrations") != "API Integrations" {
 		t.Fatal(defaultProviderTabLabel("api-integrations"))
 	}
-	if defaultProviderTabLabel("opencode") != "OpenCode" {
+	// The tab carries the product name, as Settings and the provider card do.
+	if defaultProviderTabLabel("opencode") != "OpenCode Go" {
 		t.Fatal(defaultProviderTabLabel("opencode"))
 	}
 	if defaultProviderTabLabel("ollama") != "Ollama" {

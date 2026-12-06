@@ -43,7 +43,7 @@ func defaultProviderTabLabel(key string) string {
 	case "mistral":
 		return "Mistral"
 	case "opencode":
-		return "OpenCode"
+		return "OpenCode Go"
 	case "ollama":
 		return "Ollama"
 	case "muse":
