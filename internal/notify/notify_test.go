@@ -1571,3 +1571,26 @@ func TestNotificationOverrideKey(t *testing.T) {
 		}
 	}
 }
+
+// With two Claude logins an alert must say which one it is about.
+func TestQuotaAlertNamesTheAccount(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	defer s.Close()
+	engine := newTestEngine(t, s)
+
+	labelled := QuotaStatus{Provider: "anthropic", QuotaKey: "five_hour", Utilization: 96, AccountID: "1349", AccountLabel: "Ann (Max 5x)"}
+	if subject := engine.buildSubject(labelled, "critical"); !strings.Contains(subject, "Anthropic (Ann (Max 5x))") {
+		t.Errorf("subject = %q, want the account named", subject)
+	}
+	if body := engine.buildBody(labelled, "critical"); !strings.Contains(body, "Account: Ann (Max 5x)\n") {
+		t.Errorf("body = %q, want an Account line", body)
+	}
+	plain := QuotaStatus{Provider: "anthropic", QuotaKey: "five_hour", Utilization: 96}
+	if subject := engine.buildSubject(plain, "critical"); subject != "[CRITICAL] Anthropic quota five_hour at 96.0%" {
+		t.Errorf("subject without an account = %q, want it unchanged", subject)
+	}
+	if body := engine.buildBody(plain, "critical"); strings.Contains(body, "Account:") {
+		t.Errorf("body without an account = %q, want no Account line", body)
+	}
+}

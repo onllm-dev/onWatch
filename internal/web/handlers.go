@@ -13656,6 +13656,32 @@ func (h *Handler) SimulateAlert(w http.ResponseWriter, r *http.Request) {
 // be offered in the dashboard's account selector. Rows are kept forever.
 const anthropicAccountActiveWindow = 30 * 24 * time.Hour
 
+// anthropicActiveAccounts lists the Claude logins worth showing: the System
+// default always, others with data in the last anthropicAccountActiveWindow.
+// Every entry has a display label.
+func (h *Handler) anthropicActiveAccounts() ([]store.AnthropicAccount, error) {
+	accounts, err := h.store.QueryAnthropicAccounts()
+	if err != nil {
+		return nil, err
+	}
+	cutoff := time.Now().Add(-anthropicAccountActiveWindow)
+	out := accounts[:0]
+	for _, a := range accounts {
+		if !a.IsDefault && (a.LastSeenAt.IsZero() || a.LastSeenAt.Before(cutoff)) {
+			continue
+		}
+		if a.Label == "" {
+			if a.IsDefault {
+				a.Label = "System default"
+			} else {
+				a.Label = "Claude account"
+			}
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
 // AnthropicAccounts lists the Claude logins with recent data, the System
 // default first, for the dashboard's account selector.
 func (h *Handler) AnthropicAccounts(w http.ResponseWriter, r *http.Request) {
@@ -13668,28 +13694,16 @@ func (h *Handler) AnthropicAccounts(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]interface{}{"accounts": out})
 		return
 	}
-	accounts, err := h.store.QueryAnthropicAccounts()
+	accounts, err := h.anthropicActiveAccounts()
 	if err != nil {
 		h.logger.Error("failed to list Anthropic accounts", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to list accounts")
 		return
 	}
-	cutoff := time.Now().Add(-anthropicAccountActiveWindow)
 	for _, a := range accounts {
-		if !a.IsDefault && (a.LastSeenAt.IsZero() || a.LastSeenAt.Before(cutoff)) {
-			continue
-		}
-		label := a.Label
-		if label == "" {
-			if a.IsDefault {
-				label = "System default"
-			} else {
-				label = "Claude account"
-			}
-		}
 		entry := map[string]interface{}{
 			"accountId": a.ID,
-			"label":     label,
+			"label":     a.Label,
 			"isDefault": a.IsDefault,
 			"hasData":   !a.LastSeenAt.IsZero(),
 		}

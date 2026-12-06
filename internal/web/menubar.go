@@ -17,6 +17,7 @@ import (
 
 	"github.com/onllm-dev/onwatch/v2/internal/agent"
 	"github.com/onllm-dev/onwatch/v2/internal/menubar"
+	"github.com/onllm-dev/onwatch/v2/internal/store"
 )
 
 type menubarQuotaOption struct {
@@ -479,9 +480,35 @@ func (h *Handler) buildMenubarProviders(settings *menubar.Settings, includeHidde
 		add(h.menubarResolveCard("zai", resolveProviderTabLabel("zai", labels), "", payload, readOK, hasData, normalized.WarningPercent, normalized.CriticalPercent, nil))
 	}
 	if h.config != nil && h.config.HasProvider("anthropic") && h.providerDashboardVisible("anthropic", visibility) {
-		attempted["anthropic"] = struct{}{}
-		payload, readOK, hasData := h.buildAnthropicCurrentOK()
-		add(h.menubarResolveCard("anthropic", resolveProviderTabLabel("anthropic", labels), "", payload, readOK, hasData, normalized.WarningPercent, normalized.CriticalPercent, nil))
+		// One card per Claude login. The System default keeps the plain
+		// "anthropic" card ID (and its cached card); other logins are
+		// "anthropic:<account id>". A failed account list still shows the
+		// default card.
+		var logins []store.AnthropicAccount
+		if h.store != nil {
+			var err error
+			if logins, err = h.anthropicActiveAccounts(); err != nil {
+				h.logger.Warn("menubar: failed to list Claude logins", "error", err)
+				logins = nil
+			}
+		}
+		multi := len(logins) > 1
+		if !multi {
+			logins = []store.AnthropicAccount{{IsDefault: true}}
+		}
+		for _, login := range logins {
+			id := "anthropic"
+			if !login.IsDefault {
+				id = fmt.Sprintf("anthropic:%d", login.ID)
+				if !providerDashboardVisibleForKey(visibility, id, "anthropic") {
+					continue
+				}
+			}
+			attempted[id] = struct{}{}
+			payload, readOK, hasData := h.buildAnthropicCurrentForAccountOK(login.ID)
+			label := menubarAccountLabel("anthropic", labels, login.Label, multi)
+			add(h.menubarResolveCard(id, label, "", payload, readOK, hasData, normalized.WarningPercent, normalized.CriticalPercent, nil))
+		}
 	}
 	if h.config != nil && h.config.HasProvider("copilot") && h.providerDashboardVisible("copilot", visibility) {
 		attempted["copilot"] = struct{}{}
@@ -761,7 +788,7 @@ func (h *Handler) applyMenubarOldestCapturedAt(card *menubar.ProviderCard, id st
 	if base == "anthropic" && h.anthropicSource() != "statusline" {
 		// In statusline mode an old API poll says nothing about the current
 		// plan, and the lookup would scan every statusline row since it.
-		reportedAt = h.anthropicLastAPIReport()
+		reportedAt = h.anthropicLastAPIReport(menubarCardAccountID(id))
 	}
 	oldest := h.mergeQuotaTimes(id, present, base != "cursor", reportedAt)
 	if oldest.IsZero() {
@@ -804,11 +831,11 @@ func (h *Handler) anthropicSource() string {
 // anthropicLastAPIReport returns when the newest Anthropic usage API poll was
 // stored, or zero when unknown. API polls carry every quota the plan has, so a
 // quota last seen before this time is no longer reported.
-func (h *Handler) anthropicLastAPIReport() time.Time {
+func (h *Handler) anthropicLastAPIReport(account int64) time.Time {
 	if h.store == nil {
 		return time.Time{}
 	}
-	at, ok, err := h.store.LastAnthropicAPISnapshot()
+	at, ok, err := h.store.LastAnthropicAPISnapshotForAccount(account)
 	if err != nil || !ok {
 		return time.Time{}
 	}

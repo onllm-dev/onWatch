@@ -75,6 +75,7 @@ type QuotaStatus struct {
 	Provider      string
 	QuotaKey      string
 	AccountID     string // For multi-account providers (e.g., Codex)
+	AccountLabel  string // Names the account in the alert text; empty keeps the old text
 	Utilization   float64
 	Limit         float64
 	ResetOccurred bool
@@ -739,16 +740,20 @@ func titleCase(s string) string {
 
 // buildSubject creates the email subject line.
 func (e *NotificationEngine) buildSubject(status QuotaStatus, notifType string) string {
+	provider := titleCase(status.Provider)
+	if label := strings.TrimSpace(status.AccountLabel); label != "" {
+		provider += " (" + label + ")"
+	}
 	switch notifType {
 	case "critical":
 		return fmt.Sprintf("[CRITICAL] %s quota %s at %.1f%%",
-			titleCase(status.Provider), status.QuotaKey, status.Utilization)
+			provider, status.QuotaKey, status.Utilization)
 	case "warning":
 		return fmt.Sprintf("[WARNING] %s quota %s at %.1f%%",
-			titleCase(status.Provider), status.QuotaKey, status.Utilization)
+			provider, status.QuotaKey, status.Utilization)
 	case "reset":
 		return fmt.Sprintf("[RESET] %s quota %s has been reset",
-			titleCase(status.Provider), status.QuotaKey)
+			provider, status.QuotaKey)
 	default:
 		return fmt.Sprintf("[%s] %s quota %s", notifType, status.Provider, status.QuotaKey)
 	}
@@ -758,6 +763,9 @@ func (e *NotificationEngine) buildSubject(status QuotaStatus, notifType string) 
 func (e *NotificationEngine) buildBody(status QuotaStatus, notifType string) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Provider: %s\n", status.Provider))
+	if label := strings.TrimSpace(status.AccountLabel); label != "" {
+		sb.WriteString(fmt.Sprintf("Account: %s\n", label))
+	}
 	sb.WriteString(fmt.Sprintf("Quota: %s\n", status.QuotaKey))
 	sb.WriteString(fmt.Sprintf("Utilization: %.1f%%\n", status.Utilization))
 	if status.Limit > 0 {

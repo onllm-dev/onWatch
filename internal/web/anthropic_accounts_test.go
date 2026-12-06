@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
+	"github.com/onllm-dev/onwatch/v2/internal/menubar"
 	"github.com/onllm-dev/onwatch/v2/internal/store"
 	"github.com/onllm-dev/onwatch/v2/internal/tracker"
 )
@@ -85,6 +87,57 @@ func TestAnthropicEndpointsAreScopedByAccount(t *testing.T) {
 	if len(accounts.Accounts) != 2 || !accounts.Accounts[0].IsDefault || accounts.Accounts[0].AccountID != pro ||
 		accounts.Accounts[1].AccountID != maxID || accounts.Accounts[1].Label != "Ann (Max 5x)" {
 		t.Fatalf("accounts = %+v", accounts.Accounts)
+	}
+}
+
+// The menubar shows a card per Claude login, like Codex: the System default
+// keeps the plain "anthropic" card (and its cache), every other login gets
+// "anthropic:<id>" with its own numbers. With one login it stays one card.
+func TestMenubarShowsEveryClaudeLogin(t *testing.T) {
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pro, _ := s.EnsureAnthropicAccount("uuid-pro", "Ann (Pro)", true)
+	now := time.Now().UTC()
+	reset := now.Add(3 * time.Hour)
+	if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{AccountID: pro, CapturedAt: now.Add(-time.Minute), RawJSON: `{}`,
+		Quotas: []api.AnthropicQuota{{Name: "five_hour", Utilization: 39, ResetsAt: &reset}}}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(s, nil, nil, nil, createTestConfigWithAnthropic())
+	h.SetAnthropicTracker(tracker.NewAnthropicTracker(s, nil))
+
+	cards := func() map[string]string {
+		providers, _, _ := h.buildMenubarProviders(menubar.DefaultSettings(), true)
+		out := map[string]string{}
+		for _, c := range providers {
+			if strings.HasPrefix(c.ID, "anthropic") {
+				out[c.ID] = c.Label
+			}
+		}
+		return out
+	}
+	if got := cards(); len(got) != 1 || got["anthropic"] != "Anthropic" {
+		t.Fatalf("one login: cards = %v, want the single Anthropic card", got)
+	}
+
+	maxID, _ := s.EnsureAnthropicAccount("uuid-max", "Ann (Max 5x)", false)
+	if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{AccountID: maxID, CapturedAt: now, RawJSON: `{}`,
+		Quotas: []api.AnthropicQuota{{Name: "five_hour", Utilization: 96, ResetsAt: &reset}}}); err != nil {
+		t.Fatal(err)
+	}
+	got := cards()
+	maxKey := "anthropic:" + itoa(maxID)
+	if len(got) != 2 || got["anthropic"] != "Anthropic - Ann (Pro)" || got[maxKey] != "Anthropic - Ann (Max 5x)" {
+		t.Fatalf("two logins: cards = %v, want the Pro card and %s", got, maxKey)
+	}
+	providers, _, _ := h.buildMenubarProviders(menubar.DefaultSettings(), true)
+	for _, c := range providers {
+		if c.ID == maxKey && (len(c.Quotas) == 0 || c.Quotas[0].Percent != 96) {
+			t.Errorf("Max card quotas = %+v, want its own 96%%", c.Quotas)
+		}
 	}
 }
 
