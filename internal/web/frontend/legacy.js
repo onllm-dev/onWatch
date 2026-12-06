@@ -249,6 +249,23 @@ Object.assign(globalThis, {
   showDetailModal,
   windowQuotaSampleHTML,
 });
+// The card, insight, table and chart helpers test/dashboard_render.test.js drives.
+Object.assign(globalThis, {
+  buildInsightCardsHTML,
+  computeYMax,
+  escapeHtml,
+  fetchCycles,
+  getQuotaDisplayName,
+  openProviderSettingsModal,
+  renderAnthropicQuotaCards,
+  renderAntigravityQuotaCards,
+  renderCodexQuotaCardsForAccount,
+  renderGrokQuotaCards,
+  renderInsightCards,
+  renderKimiQuotaCards,
+  renderMiniMaxQuotaCards,
+  renderOpenCodeQuotaCards,
+});
 
 // ── Persistence ──
 
@@ -1214,7 +1231,7 @@ function updateCodexSessionHeaders() {
   for (let i = 0; i < 2; i++) {
     const el = document.getElementById(`codex-session-col-${i}`);
     if (!el) continue;
-    const label = getCodexSessionLabel(i).replace(/ Limit$/, '');
+    const label = escapeHTML(getCodexSessionLabel(i).replace(/ Limit$/, ''));
     el.innerHTML = `${label} <span class="sort-arrow"></span>`;
   }
 }
@@ -1618,25 +1635,26 @@ function renderAnthropicQuotaCards(quotas, containerId) {
   // Build cards for each quota
   container.innerHTML = quotas.map((q, i) => {
     const icon = anthropicQuotaIcons[q.name] || '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>';
-    const displayName = q.displayName || anthropicQuotaLabel(q.name);
+    const displayName = escapeHTML(q.displayName || anthropicQuotaLabel(q.name));
+    const cardLabel = escapeHTML(q.cardLabel || 'Utilization');
     const displayPct = q.cardPercent != null ? q.cardPercent : (q.utilization || 0);
     const utilPct = displayPct.toFixed(1);
-    const cardLabel = q.cardLabel || 'Utilization';
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
-    const countdownId = `countdown-anth-${q.name}`;
-    const progressId = `progress-anth-${q.name}`;
-    const percentId = `percent-anth-${q.name}`;
-    const statusId = `status-anth-${q.name}`;
-    const resetId = `reset-anth-${q.name}`;
+    const safeName = escapeHTML(q.name);
+    const countdownId = `countdown-anth-${safeName}`;
+    const progressId = `progress-anth-${safeName}`;
+    const percentId = `percent-anth-${safeName}`;
+    const statusId = `status-anth-${safeName}`;
+    const resetId = `reset-anth-${safeName}`;
 
-    return `<article class="quota-card anthropic-card${q.isStale ? ' stale-card' : ''}" data-quota="${q.name}" data-provider="anthropic" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card anthropic-card${q.isStale ? ' stale-card' : ''}" data-quota="${safeName}" data-provider="anthropic" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <h2 class="quota-title">
           <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
           ${displayName}
         </h2>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${utilPct}%</span>
@@ -1644,16 +1662,16 @@ function renderAnthropicQuotaCards(quotas, containerId) {
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(displayPct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${utilPct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${utilPct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
-      ${q.ageSeconds != null ? `<div class="card-freshness${q.isStale ? ' stale' : ''}">${freshnessLabel(q)}</div>` : ''}
+      ${q.ageSeconds != null ? `<div class="card-freshness${q.isStale ? ' stale' : ''}">${escapeHTML(freshnessLabel(q))}</div>` : ''}
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}">
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${q.resetsAt}"` : ''}>${q.resetsAt ? formatResetTime(q.resetsAt) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${escapeHTML(q.resetsAt)}"` : ''}>${q.resetsAt ? escapeHTML(formatResetTime(q.resetsAt)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -1807,7 +1825,7 @@ function openAnthropicModal(quotaName, providerOverride) {
         <div class="modal-kpi-label">Utilization</div>
       </div>
       <div class="modal-kpi">
-        <div class="modal-kpi-value"><span class="status-badge" data-status="${data.status}"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>${statusCfg.label}</span></div>
+        <div class="modal-kpi-value"><span class="status-badge" data-status="${data.status}"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>${escapeHTML(statusCfg.label)}</span></div>
         <div class="modal-kpi-label">Status</div>
       </div>
       <div class="modal-kpi">
@@ -1925,18 +1943,18 @@ function renderCopilotQuotaCards(quotas, containerId) {
   // Build cards for each quota
   container.innerHTML = quotas.map((q, i) => {
     const icon = copilotQuotaIcons[q.name] || '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>';
-    const displayName = q.displayName || copilotDisplayNames[q.name] || q.name;
+    const displayName = escapeHTML(q.displayName || copilotDisplayNames[q.name] || q.name);
     const displayPct = q.cardPercent != null ? q.cardPercent : (q.usagePercent || 0);
     const usagePct = displayPct.toFixed(1);
-    const cardLabel = q.cardLabel || 'Usage';
+    const cardLabel = escapeHTML(q.cardLabel || 'Usage');
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
-    const countdownId = `countdown-copilot-${q.name}`;
-    const progressId = `progress-copilot-${q.name}`;
-    const percentId = `percent-copilot-${q.name}`;
-    const fractionId = `fraction-copilot-${q.name}`;
-    const statusId = `status-copilot-${q.name}`;
-    const resetId = `reset-copilot-${q.name}`;
+    const countdownId = `countdown-copilot-${escapeHTML(q.name)}`;
+    const progressId = `progress-copilot-${escapeHTML(q.name)}`;
+    const percentId = `percent-copilot-${escapeHTML(q.name)}`;
+    const fractionId = `fraction-copilot-${escapeHTML(q.name)}`;
+    const statusId = `status-copilot-${escapeHTML(q.name)}`;
+    const resetId = `reset-copilot-${escapeHTML(q.name)}`;
 
     // Format the usage fraction (remaining / entitlement or ∞ for unlimited)
     let fractionText = '';
@@ -1947,14 +1965,14 @@ function renderCopilotQuotaCards(quotas, containerId) {
       fractionText = `${formatNumber(used)} / ${formatNumber(q.entitlement)}`;
     }
 
-    return `<article class="quota-card copilot-card" data-quota="${q.name}" data-provider="copilot" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card copilot-card" data-quota="${escapeHTML(q.name)}" data-provider="copilot" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <h2 class="quota-title">
           <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
           ${displayName}
           ${q.unlimited ? '<span class="unlimited-badge">∞</span>' : ''}
         </h2>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${q.unlimited ? '0' : usagePct}%</span>
@@ -1962,15 +1980,15 @@ function renderCopilotQuotaCards(quotas, containerId) {
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${q.unlimited ? 0 : Math.round(displayPct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${q.unlimited ? 0 : usagePct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${q.unlimited ? 0 : usagePct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}">
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetDate ? ` data-reset-at="${q.resetDate}"` : ''}>${q.resetDate ? formatResetTime(q.resetDate) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetDate ? ` data-reset-at="${escapeHTML(q.resetDate)}"` : ''}>${q.resetDate ? escapeHTML(formatResetTime(q.resetDate)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -2078,7 +2096,7 @@ function renderMiniMaxQuotaCards(quotas, containerId) {
     const subtitle = minimaxSharedSubtitle(q.sharedModels);
     const displayPct = q.cardPercent != null ? q.cardPercent : (q.usagePercent || 0);
     const usagePct = displayPct.toFixed(1);
-    const cardLabel = q.cardLabel || 'Usage';
+    const cardLabel = escapeHTML(q.cardLabel || 'Usage');
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
     const countdownId = `countdown-minimax-${cardKey}`;
@@ -2092,7 +2110,7 @@ function renderMiniMaxQuotaCards(quotas, containerId) {
     const isWeekly = q.isWeekly || false;
     const weeklyBadge = isWeekly ? ' <span class="weekly-badge">Weekly</span>' : '';
 
-    return `<article class="quota-card minimax-card${isWeekly ? ' minimax-weekly' : ''}" data-quota="${q.name}" data-provider="minimax" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card minimax-card${isWeekly ? ' minimax-weekly' : ''}" data-quota="${escapeHTML(q.name)}" data-provider="minimax" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <div class="quota-title-block">
           <h2 class="quota-title">
@@ -2101,7 +2119,7 @@ function renderMiniMaxQuotaCards(quotas, containerId) {
           </h2>
           <div class="quota-subtitle" id="${subtitleId}"${subtitle ? '' : ' hidden'}>${escapeHTML(subtitle)}</div>
         </div>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${usagePct}%</span>
@@ -2109,15 +2127,15 @@ function renderMiniMaxQuotaCards(quotas, containerId) {
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(displayPct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}">
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetAt ? ` data-reset-at="${q.resetAt}"` : ''}>${q.resetAt ? formatResetTime(q.resetAt) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetAt ? ` data-reset-at="${escapeHTML(q.resetAt)}"` : ''}>${q.resetAt ? escapeHTML(formatResetTime(q.resetAt)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -2208,7 +2226,7 @@ function openCopilotModal(quotaName, providerOverride) {
       </div>
       <div class="modal-stat">
         <span class="modal-stat-label">Status</span>
-        <span class="modal-stat-value" data-status="${data.status}">${(statusConfig[data.status] || statusConfig.healthy).label}</span>
+        <span class="modal-stat-value" data-status="${escapeHTML(data.status)}">${(statusConfig[data.status] || statusConfig.healthy).label}</span>
       </div>
       <div class="modal-stat">
         <span class="modal-stat-label">Resets In</span>
@@ -2373,31 +2391,31 @@ function renderAntigravityQuotaCards(quotas, containerId) {
 
   container.innerHTML = quotas.map((q, i) => {
     const icon = getAntigravityIcon(q.modelId);
-    const displayName = q.displayName || q.label || q.modelId;
+    const displayName = escapeHTML(q.displayName || q.label || q.modelId);
     const displayPct = q.cardPercent != null ? q.cardPercent : (q.usagePercent || 0);
     const usagePct = displayPct.toFixed(1);
-    const cardLabel = q.cardLabel || 'Usage';
+    const cardLabel = escapeHTML(q.cardLabel || 'Usage');
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
-    const countdownId = `countdown-antigravity-${q.modelId}`;
-    const progressId = `progress-antigravity-${q.modelId}`;
-    const percentId = `percent-antigravity-${q.modelId}`;
-    const fractionId = `fraction-antigravity-${q.modelId}`;
-    const statusId = `status-antigravity-${q.modelId}`;
-    const resetId = `reset-antigravity-${q.modelId}`;
+    const countdownId = `countdown-antigravity-${escapeHTML(q.modelId)}`;
+    const progressId = `progress-antigravity-${escapeHTML(q.modelId)}`;
+    const percentId = `percent-antigravity-${escapeHTML(q.modelId)}`;
+    const fractionId = `fraction-antigravity-${escapeHTML(q.modelId)}`;
+    const statusId = `status-antigravity-${escapeHTML(q.modelId)}`;
+    const resetId = `reset-antigravity-${escapeHTML(q.modelId)}`;
 
     // Format the remaining percent (leave as-is - separate fallback computation)
     const remainingPct = (q.remainingPercent || 0).toFixed(1);
     const fractionText = q.cardPercent != null ? `${cardLabel}` : `${remainingPct}% remaining`;
 
-    return `<article class="quota-card antigravity-card" data-quota="${q.modelId}" data-provider="antigravity" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card antigravity-card" data-quota="${escapeHTML(q.modelId)}" data-provider="antigravity" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <h2 class="quota-title">
           <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
           ${displayName}
           ${q.isExhausted ? '<span class="exhausted-badge">Exhausted</span>' : ''}
         </h2>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${usagePct}%</span>
@@ -2405,15 +2423,15 @@ function renderAntigravityQuotaCards(quotas, containerId) {
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(displayPct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}">
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetTime ? ` data-reset-at="${q.resetTime}"` : ''}>${q.resetTime ? formatResetTime(q.resetTime) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetTime ? ` data-reset-at="${escapeHTML(q.resetTime)}"` : ''}>${q.resetTime ? escapeHTML(formatResetTime(q.resetTime)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -2510,32 +2528,32 @@ function renderGeminiQuotaCards(quotas, containerId) {
   }
 
   container.innerHTML = quotas.map((q, i) => {
-    const displayName = q.displayName || geminiDisplayNames[q.modelId] || q.modelId;
-    const membersText = q.members && q.members.length > 0 ? q.members.join(', ') : '';
+    const displayName = escapeHTML(q.displayName || geminiDisplayNames[q.modelId] || q.modelId);
+    const membersText = escapeHTML(q.members && q.members.length > 0 ? q.members.join(', ') : '');
     const displayPct = q.cardPercent != null ? q.cardPercent : (q.usagePercent || 0);
     const usagePct = displayPct.toFixed(1);
-    const cardLabel = q.cardLabel || 'Usage';
+    const cardLabel = escapeHTML(q.cardLabel || 'Usage');
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
-    const countdownId = `countdown-gemini-${q.modelId}`;
-    const progressId = `progress-gemini-${q.modelId}`;
-    const percentId = `percent-gemini-${q.modelId}`;
-    const fractionId = `fraction-gemini-${q.modelId}`;
-    const statusId = `status-gemini-${q.modelId}`;
-    const resetId = `reset-gemini-${q.modelId}`;
+    const countdownId = `countdown-gemini-${escapeHTML(q.modelId)}`;
+    const progressId = `progress-gemini-${escapeHTML(q.modelId)}`;
+    const percentId = `percent-gemini-${escapeHTML(q.modelId)}`;
+    const fractionId = `fraction-gemini-${escapeHTML(q.modelId)}`;
+    const statusId = `status-gemini-${escapeHTML(q.modelId)}`;
+    const resetId = `reset-gemini-${escapeHTML(q.modelId)}`;
 
     // remainingPercent is a separate computation - leave as-is
     const remainingPct = (q.remainingPercent || (q.remainingFraction != null ? q.remainingFraction * 100 : 0)).toFixed(1);
     const fractionText = q.cardPercent != null ? cardLabel : `${remainingPct}% remaining`;
 
-    return `<article class="quota-card gemini-card" data-quota="${q.modelId}" data-provider="gemini" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card gemini-card" data-quota="${escapeHTML(q.modelId)}" data-provider="gemini" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <h2 class="quota-title">
           <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
           ${displayName}
           ${q.isExhausted ? '<span class="exhausted-badge">Exhausted</span>' : ''}
         </h2>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       ${membersText ? `<div class="family-members" style="font-size:0.75rem;opacity:0.7;margin:-4px 0 4px 0;padding:0 16px">${membersText}</div>` : ''}
       <div class="progress-stats">
@@ -2544,15 +2562,15 @@ function renderGeminiQuotaCards(quotas, containerId) {
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(displayPct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}">
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetTime ? ` data-reset-at="${q.resetTime}"` : ''}>${q.resetTime ? formatResetTime(q.resetTime) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetTime ? ` data-reset-at="${escapeHTML(q.resetTime)}"` : ''}>${q.resetTime ? escapeHTML(formatResetTime(q.resetTime)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -2681,13 +2699,13 @@ function renderOpenRouterCard(credits, containerId) {
     </div>
     <div class="progress-wrapper">
       <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(credits.percent || 0)}" aria-valuemin="0" aria-valuemax="100">
-        <div class="progress-fill" id="progress-openrouter-credits" style="width: ${usagePct}%" data-status="${status}"></div>
+        <div class="progress-fill" id="progress-openrouter-credits" style="width: ${usagePct}%" data-status="${escapeHTML(status)}"></div>
       </div>
     </div>
     <footer class="card-footer">
-      <span class="status-badge" id="status-openrouter-credits" data-status="${status}">
+      <span class="status-badge" id="status-openrouter-credits" data-status="${escapeHTML(status)}">
         <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-        ${statusCfg.label}
+        ${escapeHTML(statusCfg.label)}
       </span>
       <span class="reset-time" id="reset-openrouter-credits">${hasLimit ? 'Remaining: ' + remainStr : ''}</span>
     </footer>
@@ -2791,7 +2809,7 @@ function renderBalanceCards(provider, balance, containerId) {
         <div class="quota-title-block">
           <h2 class="quota-title">
             <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
-            ${field.label}
+            ${escapeHTML(field.label)}
           </h2>
           ${field.primary ? peakChipHTML(provider) : ''}
         </div>
@@ -2824,7 +2842,7 @@ function updateBalanceCards(provider, balance, container) {
       const status = balance.status || 'healthy';
       const statusCfg = statusConfig[status] || statusConfig.healthy;
       statusEl.setAttribute('data-status', status);
-      statusEl.innerHTML = `<svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>${statusCfg.label}`;
+      statusEl.innerHTML = `<svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>${escapeHTML(statusCfg.label)}`;
     }
   });
 }
@@ -2876,7 +2894,7 @@ function openAntigravityModal(groupKey, providerOverride) {
       </div>
       <div class="modal-stat">
         <span class="modal-stat-label">Status</span>
-        <span class="modal-stat-value" data-status="${data.status}">${(statusConfig[data.status] || statusConfig.healthy).label}</span>
+        <span class="modal-stat-value" data-status="${escapeHTML(data.status)}">${(statusConfig[data.status] || statusConfig.healthy).label}</span>
       </div>
       <div class="modal-stat">
         <span class="modal-stat-label">Resets In</span>
@@ -3108,19 +3126,19 @@ function renderCodexQuotaCards(quotas, containerId, planType, usageSourceNote, p
 
   container.innerHTML = sourceNoteHTML + visibleQuotas.map((q, i) => {
     const icon = anthropicQuotaIcons[q.name] || '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>';
-    const displayName = q.displayName || codexDisplayNames[q.name] || q.name;
+    const displayName = escapeHTML(q.displayName || codexDisplayNames[q.name] || q.name);
     const cardPercent = q.cardPercent != null ? q.cardPercent : (q.utilization || 0);
     const utilPct = cardPercent.toFixed(1);
-    const cardLabel = q.cardLabel || 'Utilization';
+    const cardLabel = escapeHTML(q.cardLabel || 'Utilization');
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
-    const countdownId = `countdown-codex-${q.name}`;
-    const progressId = `progress-codex-${q.name}`;
-    const percentId = `percent-codex-${q.name}`;
-    const statusId = `status-codex-${q.name}`;
-    const resetId = `reset-codex-${q.name}`;
+    const countdownId = `countdown-codex-${escapeHTML(q.name)}`;
+    const progressId = `progress-codex-${escapeHTML(q.name)}`;
+    const percentId = `percent-codex-${escapeHTML(q.name)}`;
+    const statusId = `status-codex-${escapeHTML(q.name)}`;
+    const resetId = `reset-codex-${escapeHTML(q.name)}`;
 
-    return `<article class="quota-card codex-card${q.isStale ? ' stale-card' : ''}" data-quota="${q.name}" data-provider="codex" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card codex-card${q.isStale ? ' stale-card' : ''}" data-quota="${escapeHTML(q.name)}" data-provider="codex" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <h2 class="quota-title">
           <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
@@ -3128,7 +3146,7 @@ function renderCodexQuotaCards(quotas, containerId, planType, usageSourceNote, p
           ${codexAutoStartBadge(q.name)}
           ${i === 0 ? resetsHTML : ''}
         </h2>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${utilPct}%</span>
@@ -3136,16 +3154,16 @@ function renderCodexQuotaCards(quotas, containerId, planType, usageSourceNote, p
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(cardPercent)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${utilPct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${utilPct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
-      ${q.ageSeconds != null ? `<div class="card-freshness${q.isStale ? ' stale' : ''}">${freshnessLabel(q)}</div>` : ''}
+      ${q.ageSeconds != null ? `<div class="card-freshness${q.isStale ? ' stale' : ''}">${escapeHTML(freshnessLabel(q))}</div>` : ''}
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}">
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${q.resetsAt}"` : ''}>${q.resetsAt ? formatResetTime(q.resetsAt) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${escapeHTML(q.resetsAt)}"` : ''}>${q.resetsAt ? escapeHTML(formatResetTime(q.resetsAt)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -3214,15 +3232,15 @@ function renderCodexQuotaCardsForAccount(quotas, container, accountName, planTyp
   cardsDiv.className = 'codex-account-cards';
   cardsDiv.innerHTML = visibleQuotas.map((q, i) => {
     const icon = anthropicQuotaIcons[q.name] || '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>';
-    const displayName = q.displayName || codexDisplayNames[q.name] || q.name;
+    const displayName = escapeHTML(q.displayName || codexDisplayNames[q.name] || q.name);
     const cardPercent = q.cardPercent != null ? q.cardPercent : (q.utilization || 0);
     const utilPct = cardPercent.toFixed(1);
-    const cardLabel = q.cardLabel || 'Utilization';
+    const cardLabel = escapeHTML(q.cardLabel || 'Utilization');
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
-    const cardKey = `codex-${safeAccountId}-${q.name}`;
+    const cardKey = `codex-${safeAccountId}-${escapeHTML(q.name)}`;
 
-    return `<article class="quota-card codex-card${q.isStale ? ' stale-card' : ''}" id="card-${cardKey}" data-quota="${q.name}" data-provider="codex" data-account-id="${accountId}" aria-label="${escapeHTML(`${accountName} ${displayName}`)}" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card codex-card${q.isStale ? ' stale-card' : ''}" id="card-${cardKey}" data-quota="${escapeHTML(q.name)}" data-provider="codex" data-account-id="${escapeHTML(accountId)}" aria-label="${escapeHTML(accountName)} ${displayName}" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <h2 class="quota-title">
           <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
@@ -3237,16 +3255,16 @@ function renderCodexQuotaCardsForAccount(quotas, container, accountName, planTyp
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(cardPercent)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="progress-${cardKey}" style="width: ${utilPct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="progress-${cardKey}" style="width: ${utilPct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
-      ${q.ageSeconds != null ? `<div class="card-freshness${q.isStale ? ' stale' : ''}">${freshnessLabel(q)}</div>` : ''}
+      ${q.ageSeconds != null ? `<div class="card-freshness${q.isStale ? ' stale' : ''}">${escapeHTML(freshnessLabel(q))}</div>` : ''}
       <footer class="card-footer">
-        <span class="status-badge" id="status-${cardKey}" data-status="${status}">
+        <span class="status-badge" id="status-${cardKey}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="reset-${cardKey}"${q.resetsAt ? ` data-reset-at="${q.resetsAt}"` : ''}>${q.resetsAt ? formatResetTime(q.resetsAt) : ''}</span>
+        <span class="reset-time" id="reset-${cardKey}"${q.resetsAt ? ` data-reset-at="${escapeHTML(q.resetsAt)}"` : ''}>${q.resetsAt ? escapeHTML(formatResetTime(q.resetsAt)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -3360,7 +3378,7 @@ function openCodexModal(quotaName, providerOverride) {
         <div class="modal-kpi-label">${modalLabel}</div>
       </div>
       <div class="modal-kpi">
-        <div class="modal-kpi-value"><span class="status-badge" data-status="${data.status}"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>${statusCfg.label}</span></div>
+        <div class="modal-kpi-value"><span class="status-badge" data-status="${data.status}"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>${escapeHTML(statusCfg.label)}</span></div>
         <div class="modal-kpi-label">Status</div>
       </div>
       <div class="modal-kpi">
@@ -4062,7 +4080,7 @@ function updateCard(quotaType, data, suffix) {
   if (detailsEl && data.usageDetails && data.usageDetails.length > 0) {
     detailsEl.innerHTML = data.usageDetails.map(d =>
       `<div class="usage-detail-row">
-        <span class="usage-detail-model">${d.modelCode || d.ModelCode}</span>
+        <span class="usage-detail-model">${escapeHTML(d.modelCode || d.ModelCode)}</span>
         <span class="usage-detail-count">${formatNumber(d.usage || d.Usage)}</span>
       </div>`
     ).join('');
@@ -4125,7 +4143,7 @@ function renderGrokQuotaCards(quotas, containerId) {
     const pctStr = pct.toFixed(1);
     const status = q.status || getQuotaStatus(pct);
     const name = (q.name || 'credits');
-    const label = (name === 'credits') ? 'Credits' : (window.GrokDisplayName ? window.GrokDisplayName(name) : name);
+    const label = escapeHTML((name === 'credits') ? 'Credits' : (window.GrokDisplayName ? window.GrokDisplayName(name) : name));
     const resetsAt = q.resets_at || q.resetsAt || '';
     const cdSecs = resetsAt ? Math.max(0, Math.floor((new Date(resetsAt).getTime() - Date.now()) / 1000)) : 0;
     const cdText = cdSecs > 0 ? formatDuration(cdSecs) : '--:--';
@@ -4144,23 +4162,23 @@ function renderGrokQuotaCards(quotas, containerId) {
             ${label}
           </h2>
         </div>
-        <span class="countdown" id="countdown-grok-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ' style="display:none"'}>${cdText}</span>
+        <span class="countdown" id="countdown-grok-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ' style="display:none"'}>${cdText}</span>
       </header>
       <div class="progress-stats">
-        <span class="usage-percent" id="percent-grok-${name}">${pctStr}%</span>
-        <span class="usage-fraction" id="fraction-grok-${name}">utilization</span>
+        <span class="usage-percent" id="percent-grok-${escapeHTML(name)}">${pctStr}%</span>
+        <span class="usage-fraction" id="fraction-grok-${escapeHTML(name)}">utilization</span>
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="progress-grok-${name}" style="width:${pctStr}%" data-status="${status}"></div>
+          <div class="progress-fill" id="progress-grok-${escapeHTML(name)}" style="width:${pctStr}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="status-grok-${name}" data-status="${status}">
+        <span class="status-badge" id="status-grok-${escapeHTML(name)}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="reset-grok-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ''}>${resetsAt ? formatResetTime(resetsAt) : ''}</span>
+        <span class="reset-time" id="reset-grok-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ''}>${resetsAt ? escapeHTML(formatResetTime(resetsAt)) : ''}</span>
       </footer>
     `;
     container.appendChild(card);
@@ -4224,7 +4242,7 @@ function renderKimiQuotaCards(quotas, containerId) {
     const pctStr = pct.toFixed(1);
     const status = q.status || getQuotaStatus(pct);
     const name = (q.name || 'seven_day');
-    const label = q.displayName || q.label || kimiDisplayName(name);
+    const label = escapeHTML(q.displayName || q.label || kimiDisplayName(name));
     const resetsAt = q.resets_at || q.resetsAt || '';
     const cdSecs = resetsAt ? Math.max(0, Math.floor((new Date(resetsAt).getTime() - Date.now()) / 1000)) : 0;
     const cdText = cdSecs > 0 ? formatDuration(cdSecs) : '--:--';
@@ -4243,23 +4261,23 @@ function renderKimiQuotaCards(quotas, containerId) {
             ${label}
           </h2>
         </div>
-        <span class="countdown" id="countdown-kimi-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ' style="display:none"'}>${cdText}</span>
+        <span class="countdown" id="countdown-kimi-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ' style="display:none"'}>${cdText}</span>
       </header>
       <div class="progress-stats">
-        <span class="usage-percent" id="percent-kimi-${name}">${pctStr}%</span>
-        <span class="usage-fraction" id="fraction-kimi-${name}">utilization</span>
+        <span class="usage-percent" id="percent-kimi-${escapeHTML(name)}">${pctStr}%</span>
+        <span class="usage-fraction" id="fraction-kimi-${escapeHTML(name)}">utilization</span>
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="progress-kimi-${name}" style="width:${pctStr}%" data-status="${status}"></div>
+          <div class="progress-fill" id="progress-kimi-${escapeHTML(name)}" style="width:${pctStr}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="status-kimi-${name}" data-status="${status}">
+        <span class="status-badge" id="status-kimi-${escapeHTML(name)}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="reset-kimi-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ''}>${resetsAt ? formatResetTime(resetsAt) : ''}</span>
+        <span class="reset-time" id="reset-kimi-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ''}>${resetsAt ? escapeHTML(formatResetTime(resetsAt)) : ''}</span>
       </footer>
     `;
     container.appendChild(card);
@@ -4361,23 +4379,24 @@ function renderOpenCodeQuotaCards(quotas, containerId) {
 
   container.innerHTML = quotas.map((q, i) => {
     const icon = '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>';
-    const displayName = q.displayName || opencodeDisplayNames[q.name] || q.name;
+    const displayName = escapeHTML(q.displayName || opencodeDisplayNames[q.name] || q.name);
+    const safeName = escapeHTML(q.name);
     const displayPct = q.cardPercent != null ? q.cardPercent : (q.utilization || 0);
     const usagePct = displayPct.toFixed(1);
     const status = q.status || 'healthy';
     const statusCfg = statusConfig[status] || statusConfig.healthy;
-    const progressId = `progress-opencode-${q.name}`;
-    const percentId = `percent-opencode-${q.name}`;
-    const fractionId = `fraction-opencode-${q.name}`;
-    const statusId = `status-opencode-${q.name}`;
-    const resetId = `reset-opencode-${q.name}`;
-    const countdownId = `countdown-opencode-${q.name}`;
+    const progressId = `progress-opencode-${safeName}`;
+    const percentId = `percent-opencode-${safeName}`;
+    const fractionId = `fraction-opencode-${safeName}`;
+    const statusId = `status-opencode-${safeName}`;
+    const resetId = `reset-opencode-${safeName}`;
+    const countdownId = `countdown-opencode-${safeName}`;
 
     const cardLabel = openCodeCardLabel(q);
     const statusNote = openCodeStatusNote(q);
     const statusTitle = statusNote ? ` title="${escapeHTML(statusNote)}"` : '';
 
-    return `<article class="quota-card opencode-card" data-quota="${q.name}" data-provider="opencode" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card opencode-card" data-quota="${safeName}" data-provider="opencode" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <div class="quota-title-block">
           <h2 class="quota-title">
@@ -4386,7 +4405,7 @@ function renderOpenCodeQuotaCards(quotas, containerId) {
           </h2>
           ${i === 0 ? peakChipHTML('opencode') : ''}
         </div>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${usagePct}%</span>
@@ -4394,15 +4413,15 @@ function renderOpenCodeQuotaCards(quotas, containerId) {
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(displayPct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}"${statusTitle}>
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}"${statusTitle}>
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
           ${escapeHTML(statusNote ? statusNote : statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${q.resetsAt}"` : ''}>${q.resetsAt ? formatResetTime(q.resetsAt) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${escapeHTML(q.resetsAt)}"` : ''}>${q.resetsAt ? escapeHTML(formatResetTime(q.resetsAt)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -4550,29 +4569,29 @@ function renderOllamaQuotaCards(quotas, containerId) {
 
   container.innerHTML = quotas.map((q, i) => {
     const icon = '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>';
-    const displayName = q.displayName || ollamaDisplayNames[q.name] || q.name;
+    const displayName = escapeHTML(q.displayName || ollamaDisplayNames[q.name] || q.name);
     const utilizationUnknown = ollamaUtilizationUnknown(q);
     const displayPct = utilizationUnknown ? 0 : (q.cardPercent != null ? q.cardPercent : (q.utilization || 0));
     const usagePct = displayPct.toFixed(1);
     const status = utilizationUnknown ? 'unknown' : (q.status || 'healthy');
     const statusCfg = utilizationUnknown ? ollamaUnknownStatus : (statusConfig[status] || statusConfig.healthy);
     const percentText = utilizationUnknown ? '--' : `${usagePct}%`;
-    const progressId = `progress-ollama-${q.name}`;
-    const percentId = `percent-ollama-${q.name}`;
-    const fractionId = `fraction-ollama-${q.name}`;
-    const statusId = `status-ollama-${q.name}`;
-    const resetId = `reset-ollama-${q.name}`;
-    const countdownId = `countdown-ollama-${q.name}`;
+    const progressId = `progress-ollama-${escapeHTML(q.name)}`;
+    const percentId = `percent-ollama-${escapeHTML(q.name)}`;
+    const fractionId = `fraction-ollama-${escapeHTML(q.name)}`;
+    const statusId = `status-ollama-${escapeHTML(q.name)}`;
+    const resetId = `reset-ollama-${escapeHTML(q.name)}`;
+    const countdownId = `countdown-ollama-${escapeHTML(q.name)}`;
 
     const cardLabel = ollamaCardLabel(q);
 
-    return `<article class="quota-card ollama-card" data-quota="${q.name}" data-provider="ollama" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
+    return `<article class="quota-card ollama-card" data-quota="${escapeHTML(q.name)}" data-provider="ollama" role="button" tabindex="0" aria-label="View ${displayName} details" style="animation-delay: ${i * 60}ms">
       <header class="card-header">
         <h2 class="quota-title">
           <svg class="quota-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
           ${displayName}
         </h2>
-        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? formatDuration(q.timeUntilResetSeconds) : '--:--'}</span>
+        <span class="countdown" id="${countdownId}">${q.timeUntilResetSeconds > 0 ? escapeHTML(formatDuration(q.timeUntilResetSeconds)) : '--:--'}</span>
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="${percentId}">${percentText}</span>
@@ -4580,15 +4599,15 @@ function renderOllamaQuotaCards(quotas, containerId) {
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar"${utilizationUnknown ? '' : ` aria-valuenow="${Math.round(displayPct)}"`} aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${status}"></div>
+          <div class="progress-fill" id="${progressId}" style="width: ${usagePct}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="${statusId}" data-status="${status}">
+        <span class="status-badge" id="${statusId}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${q.resetsAt}"` : ''}>${q.resetsAt ? formatResetTime(q.resetsAt) : ''}</span>
+        <span class="reset-time" id="${resetId}"${q.resetsAt ? ` data-reset-at="${escapeHTML(q.resetsAt)}"` : ''}>${q.resetsAt ? escapeHTML(formatResetTime(q.resetsAt)) : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -4753,7 +4772,7 @@ function renderMuseQuotaCards(quotas, containerId) {
     const pctStr = pct.toFixed(1);
     const status = q.status || getQuotaStatus(q.utilization || 0);
     const name = (q.name || 'window_5h');
-    const label = q.displayName || museDisplayNames[name] || name;
+    const label = escapeHTML(q.displayName || museDisplayNames[name] || name);
     const resetsAt = q.resets_at || q.resetsAt || '';
     const cdSecs = resetsAt ? Math.max(0, Math.floor((new Date(resetsAt).getTime() - Date.now()) / 1000)) : 0;
     const cdText = cdSecs > 0 ? formatDuration(cdSecs) : '--:--';
@@ -4772,23 +4791,23 @@ function renderMuseQuotaCards(quotas, containerId) {
             ${label}
           </h2>
         </div>
-        <span class="countdown" id="countdown-muse-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ' style="display:none"'}>${cdText}</span>
+        <span class="countdown" id="countdown-muse-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ' style="display:none"'}>${cdText}</span>
       </header>
       <div class="progress-stats">
-        <span class="usage-percent" id="percent-muse-${name}">${pctStr}%</span>
-        <span class="usage-fraction" id="fraction-muse-${name}">${museCardLabel(q)}</span>
+        <span class="usage-percent" id="percent-muse-${escapeHTML(name)}">${pctStr}%</span>
+        <span class="usage-fraction" id="fraction-muse-${escapeHTML(name)}">${escapeHTML(museCardLabel(q))}</span>
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="progress-muse-${name}" style="width:${pctStr}%" data-status="${status}"></div>
+          <div class="progress-fill" id="progress-muse-${escapeHTML(name)}" style="width:${pctStr}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="status-muse-${name}" data-status="${status}">
+        <span class="status-badge" id="status-muse-${escapeHTML(name)}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="reset-muse-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ''}>${resetsAt ? formatResetTime(resetsAt) : ''}</span>
+        <span class="reset-time" id="reset-muse-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ''}>${resetsAt ? escapeHTML(formatResetTime(resetsAt)) : ''}</span>
       </footer>
     `;
     container.appendChild(card);
@@ -5181,7 +5200,7 @@ function renderCommandCodeQuotaCards(quotas, containerId) {
     const pctStr = pct.toFixed(1);
     const status = q.status || getQuotaStatus(q.utilization || 0);
     const name = (q.name || 'five_hour');
-    const label = q.displayName || commandCodeDisplayNames[name] || name;
+    const label = escapeHTML(q.displayName || commandCodeDisplayNames[name] || name);
     const resetsAt = q.resets_at || q.resetsAt || '';
     const cdSecs = resetsAt ? Math.max(0, Math.floor((new Date(resetsAt).getTime() - Date.now()) / 1000)) : 0;
     const cdText = cdSecs > 0 ? formatDuration(cdSecs) : '--:--';
@@ -5201,23 +5220,23 @@ function renderCommandCodeQuotaCards(quotas, containerId) {
           </h2>
           ${idx === 0 ? peakChipHTML('commandcode') : ''}
         </div>
-        <span class="countdown" id="countdown-commandcode-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ' style="display:none"'}>${cdText}</span>
+        <span class="countdown" id="countdown-commandcode-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ' style="display:none"'}>${cdText}</span>
       </header>
       <div class="progress-stats">
-        <span class="usage-percent" id="percent-commandcode-${name}">${pctStr}%</span>
-        <span class="usage-fraction" id="fraction-commandcode-${name}">${commandCodeCardLabel(q)}</span>
+        <span class="usage-percent" id="percent-commandcode-${escapeHTML(name)}">${pctStr}%</span>
+        <span class="usage-fraction" id="fraction-commandcode-${escapeHTML(name)}">${escapeHTML(commandCodeCardLabel(q))}</span>
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="progress-commandcode-${name}" style="width:${pctStr}%" data-status="${status}"></div>
+          <div class="progress-fill" id="progress-commandcode-${escapeHTML(name)}" style="width:${pctStr}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="status-commandcode-${name}" data-status="${status}">
+        <span class="status-badge" id="status-commandcode-${escapeHTML(name)}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="reset-commandcode-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ''}>${resetsAt ? formatResetTime(resetsAt) : ''}</span>
+        <span class="reset-time" id="reset-commandcode-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ''}>${resetsAt ? escapeHTML(formatResetTime(resetsAt)) : ''}</span>
       </footer>
     `;
     container.appendChild(card);
@@ -5373,23 +5392,23 @@ function renderAlibabaQuotaCards(quotas, containerId) {
             ${escapeHTML(label)}
           </h2>
         </div>
-        <span class="countdown" id="countdown-alibaba-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ' style="display:none"'}>${cdText}</span>
+        <span class="countdown" id="countdown-alibaba-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ' style="display:none"'}>${cdText}</span>
       </header>
       <div class="progress-stats">
-        <span class="usage-percent" id="percent-alibaba-${name}">${pctStr}%</span>
-        <span class="usage-fraction" id="fraction-alibaba-${name}">${escapeHTML(alibabaCardLabel(q))}</span>
+        <span class="usage-percent" id="percent-alibaba-${escapeHTML(name)}">${pctStr}%</span>
+        <span class="usage-fraction" id="fraction-alibaba-${escapeHTML(name)}">${escapeHTML(alibabaCardLabel(q))}</span>
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" id="progress-alibaba-${name}" style="width:${pctStr}%" data-status="${status}"></div>
+          <div class="progress-fill" id="progress-alibaba-${escapeHTML(name)}" style="width:${pctStr}%" data-status="${escapeHTML(status)}"></div>
         </div>
       </div>
       <footer class="card-footer">
-        <span class="status-badge" id="status-alibaba-${name}" data-status="${status}">
+        <span class="status-badge" id="status-alibaba-${escapeHTML(name)}" data-status="${escapeHTML(status)}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
-        <span class="reset-time" id="reset-alibaba-${name}"${resetsAt ? ` data-reset-at="${resetsAt}"` : ''}>${resetsAt ? formatResetTime(resetsAt) : ''}</span>
+        <span class="reset-time" id="reset-alibaba-${escapeHTML(name)}"${resetsAt ? ` data-reset-at="${escapeHTML(resetsAt)}"` : ''}>${resetsAt ? escapeHTML(formatResetTime(resetsAt)) : ''}</span>
       </footer>
     `;
     container.appendChild(card);
@@ -5860,13 +5879,13 @@ function accountOverviewCardHTML(provider, account, idx) {
             <span class="aoq-pct">${pct}%</span>
           </div>
           <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(r.percent)}" aria-valuemin="0" aria-valuemax="100">
-            <div class="progress-fill" style="width: ${pct}%" data-status="${r.status}"></div>
+            <div class="progress-fill" style="width: ${pct}%" data-status="${escapeHTML(r.status)}"></div>
           </div>
-          ${reset ? `<div class="aoq-reset" data-reset-at="${r.resetAt}">${reset}</div>` : ''}
+          ${reset ? `<div class="aoq-reset" data-reset-at="${escapeHTML(r.resetAt)}">${escapeHTML(reset)}</div>` : ''}
         </div>`;
       }).join('');
 
-  return `<article class="account-overview-card" data-account-id="${accountId}" data-provider="${provider}" role="button" tabindex="0" aria-label="Open ${escapeHTML(accountName)} details">
+  return `<article class="account-overview-card" data-account-id="${escapeHTML(accountId)}" data-provider="${escapeHTML(provider)}" role="button" tabindex="0" aria-label="Open ${escapeHTML(accountName)} details">
     <header class="account-overview-header">
       <span class="account-overview-name">${escapeHTML(accountName)}</span>
       ${badge ? `<span class="account-overview-badge">${escapeHTML(badge)}</span>` : ''}
@@ -6133,7 +6152,7 @@ function updateAnthropicSessionHeaders() {
     if (el && quotas[i]) {
       const shortName = anthropicDisplayNames[quotas[i]] || quotas[i];
       // Remove trailing " Limit" for compact table headers
-      const label = shortName.replace(/ Limit$/, '');
+      const label = escapeHTML(shortName.replace(/ Limit$/, ''));
       el.innerHTML = `${label} % <span class="sort-arrow"></span>`;
     }
   }
@@ -6467,13 +6486,13 @@ function renderBothInsights(data, statsEl, cardsEl) {
     if (!payload) return '';
     const providerStats = payload.stats || [];
     const providerInsights = (payload.insights || []).filter(i => !i.key || !expandedHidden.has(i.key));
-    return `<div class="provider-insights-box" data-provider="${providerKey}">
-      <h4 class="provider-insights-label">${label}</h4>
+    return `<div class="provider-insights-box" data-provider="${escapeHTML(providerKey)}">
+      <h4 class="provider-insights-label">${escapeHTML(label)}</h4>
       <div class="insights-stats">${providerStats.map(s =>
         `<div class="insight-stat">
           ${insightStatValueHTML(s.value)}
-          <div class="insight-stat-label">${s.label}</div>
-          ${s.sublabel ? `<div class="insight-stat-sublabel">${s.sublabel}</div>` : ''}
+          <div class="insight-stat-label">${escapeHTML(s.label)}</div>
+          ${s.sublabel ? `<div class="insight-stat-sublabel">${escapeHTML(s.sublabel)}</div>` : ''}
         </div>`
       ).join('')}</div>
       <div class="insights-cards">${buildInsightCardsHTML(providerInsights)}</div>
@@ -8264,7 +8283,7 @@ function renderProviderKPIHTML(quotas, provider) {
       <footer class="card-footer">
         <span class="status-badge" data-status="${status}">
           <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${statusCfg.icon}"/></svg>
-          ${statusCfg.label}
+          ${escapeHTML(statusCfg.label)}
         </span>
         <span class="reset-time"${resetAttr}>${escapeHTML(resetText)}</span>
       </footer>
@@ -8297,13 +8316,13 @@ function compactInsightText(text, maxLength = 84) {
 function renderAPIIntegrationsSummaryCard(entry, collapsed) {
   const summary = entry.summary || {};
   const statusMeta = getAPIIntegrationsStatusMeta(entry.health);
-  return `<section class="provider-card ${collapsed ? 'collapsed' : ''} api-integrations-summary-card" data-card-key="${entry.cardKey}" data-provider="api-integrations" data-api-integrations-link="true">
+  return `<section class="provider-card ${collapsed ? 'collapsed' : ''} api-integrations-summary-card" data-card-key="${escapeHTML(entry.cardKey)}" data-provider="api-integrations" data-api-integrations-link="true">
     <header class="provider-card-header">
       <div class="provider-card-title">
         <span>${escapeHTML(entry.title)}</span>
         <span class="provider-card-badge">${statusMeta.label}</span>
       </div>
-      <button class="provider-card-collapse-btn" type="button" data-card-key="${entry.cardKey}" aria-expanded="${collapsed ? 'false' : 'true'}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHTML(entry.title)}">
+      <button class="provider-card-collapse-btn" type="button" data-card-key="${escapeHTML(entry.cardKey)}" aria-expanded="${collapsed ? 'false' : 'true'}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHTML(entry.title)}">
         <svg class="provider-card-collapse-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="m9 6 6 6-6 6"/>
         </svg>
@@ -8861,7 +8880,7 @@ function renderAllProvidersView() {
     const hasChartData = Array.isArray(entry.historyRows) && entry.historyRows.length > 0;
     const chartSection = hasChartData
       ? `<div class="provider-chart">
-          <canvas id="provider-chart-${entry.cardKey}"></canvas>
+          <canvas id="provider-chart-${escapeHTML(entry.cardKey)}"></canvas>
         </div>`
       : `<div class="provider-chart provider-chart-empty">
           <p class="insight-text">Collecting data...</p>
@@ -8875,7 +8894,7 @@ function renderAllProvidersView() {
           <span>${escapeHTML(entry.title)}</span>
           ${badge}${peak}${staleMark}
         </div>
-        <button class="provider-card-collapse-btn" type="button" data-card-key="${entry.cardKey}" aria-expanded="${collapsed ? 'false' : 'true'}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHTML(entry.title)}">
+        <button class="provider-card-collapse-btn" type="button" data-card-key="${escapeHTML(entry.cardKey)}" aria-expanded="${collapsed ? 'false' : 'true'}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHTML(entry.title)}">
           <svg class="provider-card-collapse-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="m9 6 6 6-6 6"/>
           </svg>
@@ -8885,14 +8904,14 @@ function renderAllProvidersView() {
       const cards = entry.accountsGroup
         .map((account, idx) => accountOverviewCardHTML(entry.provider, account, idx))
         .join('');
-      return `<section class="provider-card ${collapsed ? 'collapsed' : ''}" data-card-key="${entry.cardKey}" data-provider="${entry.provider}">
+      return `<section class="provider-card ${collapsed ? 'collapsed' : ''}" data-card-key="${escapeHTML(entry.cardKey)}" data-provider="${escapeHTML(entry.provider)}">
       ${cardHeader}
       <div class="provider-card-body">
         <div class="accounts-overview-grid">${cards}</div>
       </div>
     </section>`;
     }
-    return `<section class="provider-card ${collapsed ? 'collapsed' : ''}" data-card-key="${entry.cardKey}" data-provider="${entry.provider}">
+    return `<section class="provider-card ${collapsed ? 'collapsed' : ''}" data-card-key="${escapeHTML(entry.cardKey)}" data-provider="${escapeHTML(entry.provider)}">
       ${cardHeader}
       <div class="provider-card-body">
         ${entry.provider === 'codex' ? codexUsageSourceNoteHTML(entry.usageSourceNote) : ''}
@@ -9043,7 +9062,7 @@ function updateBothCharts(data, range = '6h') {
   }
 
   container.innerHTML = slots.map(slot =>
-    `<div class="chart-half"><h4 class="chart-half-label">${slot.label}</h4><canvas id="usage-chart-${slot.id}"></canvas></div>`
+    `<div class="chart-half"><h4 class="chart-half-label">${escapeHTML(slot.label)}</h4><canvas id="usage-chart-${escapeHTML(slot.id)}"></canvas></div>`
   ).join('');
 
   const origCanvas = document.getElementById('usage-chart');
@@ -9560,9 +9579,10 @@ function renderCyclesTable() {
   }
 
   quotaNames.forEach(qn => {
-    const displayName = getQuotaDisplayName(qn, provider);
+    const displayName = escapeHTML(getQuotaDisplayName(qn, provider));
+    const safeQuotaName = escapeHTML(qn);
     const suffix = usePercent && !windowProvider ? ' %' : '';
-    headerHtml += `<th data-sort-key="cq_${qn}" role="button" tabindex="0">${displayName}${suffix} <span class="sort-arrow"></span></th>`;
+    headerHtml += `<th data-sort-key="cq_${safeQuotaName}" role="button" tabindex="0">${displayName}${suffix} <span class="sort-arrow"></span></th>`;
   });
   headerHtml += '</tr>';
   thead.innerHTML = headerHtml;
@@ -9684,7 +9704,7 @@ function renderCyclesTable() {
         // Logging history: simpler row with # and Time
         html = `<tr>
           ${accountTd}
-          <td>${row.cycleId}</td>
+          <td>${escapeHTML(row.cycleId)}</td>
           <td>${start ? formatDateTime(start) : '--'}</td>`;
       } else {
         // Cycle view: full row with Start, End, Duration, Total Δ
@@ -9707,7 +9727,7 @@ function renderCyclesTable() {
         } else if (isActive) {
           cycleLabel = '<span class="badge">Active</span>';
         } else {
-          cycleLabel = `${row.cycleId}`;
+          cycleLabel = escapeHTML(row.cycleId);
         }
 
         html = `<tr>
@@ -9900,7 +9920,7 @@ function renderSessionsTable() {
     tbody.innerHTML = pageData.map(session => {
       const c = session._computed;
       return `<tr class="session-row">
-        <td><span class="badge">${session._provider || '-'}</span></td>
+        <td><span class="badge">${escapeHTML(session._provider || '-')}</span></td>
         <td>${session.id.slice(0, 8)}${c.isActive ? ' <span class="badge">Active</span>' : ''}</td>
         <td>${c.start.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
         <td>${session.endedAt ? new Date(session.endedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Active'}</td>
@@ -10043,11 +10063,11 @@ function renderSessionsTable() {
           <div class="session-detail-content">
             <div class="session-detail-grid">
               <div class="detail-item">
-                <span class="detail-label">${codexLabel0}</span>
+                <span class="detail-label">${escapeHTML(codexLabel0)}</span>
                 <span class="detail-value">${fmtPct(session.startSubRequests)} &rarr; ${fmtPct(session.maxSubRequests)} (${fmtDelta(session.startSubRequests, session.maxSubRequests)})</span>
               </div>
               <div class="detail-item">
-                <span class="detail-label">${codexLabel1}</span>
+                <span class="detail-label">${escapeHTML(codexLabel1)}</span>
                 <span class="detail-value">${fmtPct(session.startSearchRequests)} &rarr; ${fmtPct(session.maxSearchRequests)} (${fmtDelta(session.startSearchRequests, session.maxSearchRequests)})</span>
               </div>
               <div class="detail-item">
@@ -10440,7 +10460,7 @@ function openModal(quotaType, providerOverride) {
     <div class="modal-chart-container">
       <canvas id="modal-chart"></canvas>
     </div>
-    ${data.insight ? `<h3 class="modal-section-title">Insight</h3><div class="modal-insight">${data.insight}</div>` : ''}
+    ${data.insight ? `<h3 class="modal-section-title">Insight</h3><div class="modal-insight">${escapeHTML(data.insight)}</div>` : ''}
     <h3 class="modal-section-title">Recent Cycles</h3>
     <div class="table-wrapper">
       <table class="data-table" id="modal-cycles-table">
@@ -10771,7 +10791,7 @@ async function setupOverviewControls() {
   }
 
   pillsContainer.innerHTML = categories.map((cat) =>
-    `<button class="filter-pill ${cat.groupBy === State.overviewGroupBy ? 'active' : ''}" data-group-by="${cat.groupBy}">${cat.label}</button>`
+    `<button class="filter-pill ${cat.groupBy === State.overviewGroupBy ? 'active' : ''}" data-group-by="${escapeHTML(cat.groupBy)}">${escapeHTML(cat.label)}</button>`
   ).join('');
 
   // Click handler for pills
@@ -10926,10 +10946,11 @@ function renderOverviewTable() {
 
   quotaNames.forEach(qn => {
     const isPrimary = qn === State.overviewGroupBy;
-    const displayName = getQuotaDisplayName(qn, overviewProv);
+    const displayName = escapeHTML(getQuotaDisplayName(qn, overviewProv));
+    const safeQuotaName = escapeHTML(qn);
     const suffix = usePercent ? ' %' : '';
     const maxIndicator = isPrimary ? (windowProvider ? ' Peak' : ' Max') : (windowProvider ? ' at peak' : '');
-    headerHtml += `<th data-sort-key="cq_${qn}" role="button" tabindex="0" ${isPrimary ? 'class="overview-primary-col"' : ''}>${displayName}${maxIndicator}${suffix} <span class="sort-arrow"></span></th>`;
+    headerHtml += `<th data-sort-key="cq_${safeQuotaName}" role="button" tabindex="0" ${isPrimary ? 'class="overview-primary-col"' : ''}>${displayName}${maxIndicator}${suffix} <span class="sort-arrow"></span></th>`;
   });
   headerHtml += '</tr>';
   thead.innerHTML = headerHtml;
@@ -11012,14 +11033,15 @@ function renderOverviewTable() {
 
       // For active cycles (no end, or cycleId is -1 or 'active'), show "Active" badge
       const isActive = !end || row.cycleId === -1 || row.cycleId === 'active';
-      const cycleLabel = isActive ? '<span class="badge">Active</span>' : `${row.cycleId}`;
+      const cycleLabel = isActive ? '<span class="badge">Active</span>' : escapeHTML(row.cycleId);
+      const endLabel = end ? formatDateTime(end) : '<span class="badge">Active</span>';
       const accountTd = showAccount ? `<td>${escapeHTML(row._account || '')}</td>` : '';
 
       let html = `<tr>
         ${accountTd}
         <td>${cycleLabel}</td>
         <td>${start ? formatDateTime(start) : '--'}</td>
-        <td>${end ? formatDateTime(end) : '<span class="badge">Active</span>'}</td>`;
+        <td>${endLabel}</td>`;
       if (windowProvider) {
         html += `<td>${row.resetsAt ? formatDateTime(row.resetsAt) : '--'}</td>`;
       }
@@ -11833,7 +11855,7 @@ function createMiniMaxProviderSection(accounts, minimaxStatus, baseVisibility) {
       name: escapeHtml(account.name),
       desc: isDeleted
         ? 'Account deleted'
-        : `MiniMax account: ${escapeHtml(account.name)}${account.region ? ' (' + account.region + ')' : ''}`,
+        : `MiniMax account: ${escapeHtml(account.name)}${account.region ? ' (' + escapeHTML(account.region) + ')' : ''}`,
       vis,
       configured: !isDeleted && account.hasKey,
       autoDetectable: false,
@@ -12175,7 +12197,7 @@ async function fetchMenubarProviders() {
           const key = `codex:${profile.id}`;
           items.push({
             key,
-            name: profiles.length > 1 ? `Codex - ${escapeHtml(profile.name)}` : (codexStatus?.name || 'Codex'),
+            name: profiles.length > 1 ? `Codex - ${profile.name}` : (codexStatus?.name || 'Codex'),
             meta: profiles.length > 1
               ? 'Per-account Codex usage'
               : `${codexStatus?.pollingEnabled === false ? 'Telemetry Off' : 'Telemetry On'} · ${codexStatus?.dashboardVisible === false ? 'Hidden from dashboard' : 'Visible in dashboard'}`,
@@ -13235,7 +13257,7 @@ async function openProviderSettingsModal(providerKey) {
             html += `</div>`;
             html += `<div style="display:flex;gap:8px;align-items:center">`;
             if (!isDeleted) {
-              html += `<button class="minimax-acct-btn" data-action="edit" data-id="${account.id}" data-name="${escapeHtml(account.name)}" data-region="${account.region || 'global'}" data-has-key="${account.hasKey}" title="Edit account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Edit</button>`;
+              html += `<button class="minimax-acct-btn" data-action="edit" data-id="${account.id}" data-name="${escapeHtml(account.name)}" data-region="${escapeHtml(account.region || 'global')}" data-has-key="${account.hasKey}" title="Edit account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer">Edit</button>`;
               html += `<button class="minimax-acct-btn" data-action="delete" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Delete account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--md-error,#b3261e)">Delete</button>`;
             } else {
               html += `<button class="minimax-acct-btn" data-action="restore" data-id="${account.id}" data-name="${escapeHtml(account.name)}" title="Restore account" style="padding:4px 8px;font-size:12px;background:var(--surface-inset);border:1px solid var(--border);border-radius:4px;cursor:pointer;color:var(--accent-teal,#0d9488)">Restore</button>`;
@@ -14574,11 +14596,12 @@ function renderNotificationItem(alert) {
   `;
 }
 
+// escapeHtml is the older settings-page helper. Its callers interpolate into
+// attribute values too (data-name="...", value="..."), so it must escape quotes
+// as well; the textContent/innerHTML round trip it used to do left them raw.
 function escapeHtml(str) {
   if (!str) return '';
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  return escapeHTML(str);
 }
 
 async function updateNotificationCenter() {

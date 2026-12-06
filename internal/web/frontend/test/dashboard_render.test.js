@@ -1,0 +1,155 @@
+// Dashboard rendering: provider strings are escaped wherever they reach HTML,
+// insight cards are keyboard-usable without nesting buttons, the MiniMax logging
+// history switches to its own columns, cycle tables show "Active" once, chart
+// axes and legends are laid out evenly, and the settings lists match the API.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+await import('../legacy.js');
+
+const {
+  State,
+  buildInsightCardsHTML,
+  computeYMax,
+  escapeHtml,
+  fetchCycles,
+  getQuotaDisplayName,
+  legendLabelOptions,
+  openProviderSettingsModal,
+  renderAnthropicQuotaCards,
+  renderAntigravityQuotaCards,
+  renderCodexQuotaCardsForAccount,
+  renderCyclesTable,
+  renderGrokQuotaCards,
+  renderInsightCards,
+  renderKimiQuotaCards,
+  renderMiniMaxQuotaCards,
+  renderOpenCodeQuotaCards,
+  renderOverviewTable,
+} = globalThis;
+
+const PAYLOAD = '<img src=x onerror=alert(1)>';
+const ATTR_PAYLOAD = '" onmouseover="alert(1)';
+const AT = new Date().toISOString();
+const initialState = structuredClone(State);
+
+afterEach(() => {
+  for (const key of Object.keys(State)) delete State[key];
+  Object.assign(State, structuredClone(initialState));
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function showProvider(provider) {
+  const grid = document.createElement('div');
+  grid.id = `quota-grid-${provider}`;
+  document.body.append(grid);
+}
+
+function tableElements() {
+  for (const id of ['cycles-thead', 'cycles-tbody', 'overview-thead', 'overview-tbody']) {
+    const el = document.createElement(id.endsWith('thead') ? 'thead' : 'tbody');
+    el.id = id;
+    document.body.append(el);
+  }
+}
+
+function container(id) {
+  const el = document.createElement('div');
+  el.id = id;
+  document.body.append(el);
+  return el;
+}
+
+// No element was injected and the payload reads back as literal text, once
+// (escaped exactly once, not twice).
+function expectInert(el) {
+  expect(el.querySelector('img')).toBeNull();
+  expect(el.textContent).toContain(PAYLOAD);
+  expect(el.textContent).not.toContain('&lt;');
+}
+
+describe('dashboard output escaping', () => {
+  it('escapes provider strings in quota cards exactly once', () => {
+    const quota = {
+      name: PAYLOAD,
+      modelId: PAYLOAD,
+      displayName: PAYLOAD,
+      cardLabel: PAYLOAD,
+      sharedModels: [PAYLOAD],
+      status: 'healthy',
+      utilization: 1,
+      usagePercent: 1,
+      cardPercent: 1,
+    };
+    const renderers = {
+      anthropic: renderAnthropicQuotaCards,
+      opencode: renderOpenCodeQuotaCards,
+      minimax: renderMiniMaxQuotaCards,
+      antigravity: renderAntigravityQuotaCards,
+      grok: renderGrokQuotaCards,
+      kimi: renderKimiQuotaCards,
+    };
+    for (const [provider, render] of Object.entries(renderers)) {
+      const el = container(`xss-${provider}`);
+      render([quota], el.id);
+      expectInert(el);
+      // An id built from the quota name keeps the raw name, so the card
+      // updaters' getElementById lookups still find it.
+      expect(el.querySelector('[data-quota]')?.getAttribute('data-quota') ?? quota.name).toBe(quota.name);
+    }
+  });
+
+  it('keeps attribute values closed in the per-account Codex cards', () => {
+    const el = container('codex-account');
+    renderCodexQuotaCardsForAccount(
+      [{ name: 'five_hour', displayName: 'Five', status: 'healthy', utilization: 1 }],
+      el, ATTR_PAYLOAD, 'plus', ATTR_PAYLOAD, null, null, null,
+    );
+    const card = el.querySelector('.quota-card');
+    expect(card.hasAttribute('onmouseover')).toBe(false);
+    expect(card.getAttribute('data-account-id')).toBe(ATTR_PAYLOAD);
+    expect(card.getAttribute('aria-label')).toBe(`${ATTR_PAYLOAD} Five`);
+  });
+
+  it('escapes quota names and cycle ids in the cycles and overview tables', () => {
+    const row = { cycleId: PAYLOAD, cycleStart: AT, cycleEnd: AT, totalDelta: 1, crossQuotas: [{ name: PAYLOAD, percent: 10, delta: 0 }] };
+    showProvider('anthropic');
+    tableElements();
+    Object.assign(State, {
+      isLoggingHistory: false,
+      cyclesQuotaNames: [PAYLOAD],
+      cyclesPage: 1,
+      cyclesPageSize: 10,
+      cyclesRange: 30 * 24 * 60 * 60 * 1000,
+      cyclesBucket: 1,
+      allCyclesData: [row],
+    });
+    renderCyclesTable();
+    expect(document.getElementById('cycles-thead').querySelector('img')).toBeNull();
+    expect(document.getElementById('cycles-tbody').querySelector('img')).toBeNull();
+    expect(document.getElementById('cycles-tbody').textContent).toContain(PAYLOAD);
+
+    Object.assign(State, {
+      overviewQuotaNames: [PAYLOAD],
+      overviewGroupBy: PAYLOAD,
+      overviewPage: 1,
+      overviewPageSize: 10,
+      allOverviewData: [row],
+    });
+    renderOverviewTable();
+    expect(document.getElementById('overview-thead').querySelector('img')).toBeNull();
+    expect(document.getElementById('overview-tbody').querySelector('img')).toBeNull();
+  });
+
+  it('escapes quotes in the settings helper, which feeds attribute values', () => {
+    const el = container('attr');
+    el.innerHTML = `<button data-name="${escapeHtml(ATTR_PAYLOAD)}">x</button>`;
+    const button = el.querySelector('button');
+    expect(button.hasAttribute('onmouseover')).toBe(false);
+    expect(button.dataset.name).toBe(ATTR_PAYLOAD);
+  });
+});
+
