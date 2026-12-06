@@ -157,9 +157,23 @@ func assertOllamaRawJSON(t *testing.T, raw, balance, usage string) {
 		if err := json.Unmarshal([]byte(want), &wantJSON); err != nil {
 			t.Fatalf("invalid fixture %s: %v", key, err)
 		}
+		// Snapshot storage drops the unused per-day buckets; their absence is
+		// asserted in TestOllamaClient_FetchSnapshotTrimsStoredUsageBuckets.
+		normalizeOllamaBuckets(gotJSON)
+		normalizeOllamaBuckets(wantJSON)
 		if !reflect.DeepEqual(gotJSON, wantJSON) {
 			t.Errorf("RawJSON %s differs from response", key)
 		}
+	}
+}
+
+func normalizeOllamaBuckets(v any) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return
+	}
+	if _, ok := m["buckets"]; ok {
+		m["buckets"] = []any{}
 	}
 }
 
@@ -251,6 +265,35 @@ func TestOllamaClient_MonthlyOverrides(t *testing.T) {
 		t.Error("override changed original API balance")
 	}
 	assertOllamaRawJSON(t, snap.RawJSON, ollamaBalanceFixture, ollamaUsageFixture)
+}
+
+// The per-day buckets are never read back, so they must not be persisted with
+// every snapshot. The range, activity window and model totals must survive.
+func TestOllamaClient_FetchSnapshotTrimsStoredUsageBuckets(t *testing.T) {
+	srv, _ := newOllamaTestServer(t, ollamaOK(ollamaBalanceFixture), ollamaOK(ollamaUsageFixture), ollamaOK(ollamaMeFixture))
+	snap, err := newOllamaSyntheticClient(srv.URL, withOllamaNow(fixedOllamaNow)).FetchSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("FetchSnapshot: %v", err)
+	}
+	var envelope struct {
+		Usage json.RawMessage `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(snap.RawJSON), &envelope); err != nil {
+		t.Fatalf("stored raw JSON is invalid: %v", err)
+	}
+	var stored OllamaUsageResponse
+	if err := json.Unmarshal(envelope.Usage, &stored); err != nil {
+		t.Fatalf("stored usage is invalid: %v", err)
+	}
+	if len(stored.Buckets) != 0 {
+		t.Errorf("stored usage buckets = %d, want 0", len(stored.Buckets))
+	}
+	if stored.Range != "7d" || len(stored.Totals.Groups) != 2 || !stored.From.Equal(ollamaTestTime(t, "2026-09-24T00:00:00Z")) {
+		t.Errorf("stored usage lost restorable fields: %+v", stored)
+	}
+	if len(snap.RawJSON) >= len(ollamaUsageFixture)+len(ollamaBalanceFixture) {
+		t.Errorf("stored raw JSON = %d bytes, expected the bucket payload to be dropped", len(snap.RawJSON))
+	}
 }
 
 func TestOllamaClient_LegacyBalanceAndUnpricedUsage(t *testing.T) {

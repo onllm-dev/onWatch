@@ -125,7 +125,7 @@ func (c *OllamaClient) FetchSnapshot(ctx context.Context) (*OllamaSnapshot, erro
 	}
 
 	var usage *OllamaUsageResponse
-	var validUsageBody json.RawMessage
+	var storedUsage json.RawMessage
 	usageBody, err := c.do(ctx, http.MethodGet, "/api/usage?range=7d&group_by=model")
 	if err != nil {
 		if ctx.Err() != nil {
@@ -138,7 +138,14 @@ func (c *OllamaClient) FetchSnapshot(ctx context.Context) (*OllamaSnapshot, erro
 		c.logger.Warn("Ollama usage history returned an unexpected range or grouping")
 	} else {
 		usage = parsed
-		validUsageBody = json.RawMessage(usageBody)
+		// The per-day buckets are never read back. Store the range, activity
+		// window and per-model totals only, so raw_json does not carry the
+		// whole usage history on every poll. Old rows with buckets still parse.
+		stored := *parsed
+		stored.Buckets = []OllamaUsageBucket{}
+		if encoded, mErr := json.Marshal(stored); mErr == nil {
+			storedUsage = encoded
+		}
 	}
 
 	var me *OllamaMeResponse
@@ -154,11 +161,11 @@ func (c *OllamaClient) FetchSnapshot(ctx context.Context) (*OllamaSnapshot, erro
 		me = parsed
 	}
 
-	// Cannot fail: both bodies were already parsed as JSON.
+	// Cannot fail: both parts were already parsed as JSON.
 	raw, _ := json.Marshal(struct {
 		Balance json.RawMessage `json:"balance"`
 		Usage   json.RawMessage `json:"usage,omitempty"`
-	}{Balance: json.RawMessage(balanceBody), Usage: validUsageBody})
+	}{Balance: json.RawMessage(balanceBody), Usage: storedUsage})
 	snap := BuildOllamaSnapshot(balance, usage, me, string(raw), c.now())
 	applyOllamaOverrides(snap, c.monthlyLimit, c.resetDay)
 	return snap, nil
