@@ -228,6 +228,14 @@ func getClientIP(r *http.Request) string {
 			}
 			ip := net.ParseIP(candidate)
 			if ip == nil {
+				// Azure Application Gateway and IIS ARR write ip:port or
+				// [v6]:port hops.
+				if host, _, err := net.SplitHostPort(candidate); err == nil {
+					candidate = host
+					ip = net.ParseIP(candidate)
+				}
+			}
+			if ip == nil {
 				// An unparseable hop makes everything to its left suspect.
 				return remoteHost(r)
 			}

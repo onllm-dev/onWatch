@@ -774,6 +774,51 @@ func TestGetClientIP_InvalidXFFHopFallsBackToPeer(t *testing.T) {
 	}
 }
 
+// Azure Application Gateway and IIS ARR write X-Forwarded-For hops as ip:port
+// or [v6]:port. Failing to parse them collapsed every client onto the proxy
+// address, so one attacker could exhaust the login limiter for everyone.
+func TestGetClientIP_XFFHopWithPort(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "10.0.0.0/8")
+
+	cases := []struct {
+		name   string
+		remote string
+		xff    string
+		want   string
+	}{
+		{"ipv4 hop with port", "127.0.0.1:12345", "203.0.113.9:4711", "203.0.113.9"},
+		{"ipv6 hop with port", "127.0.0.1:12345", "[2001:db8::7]:4711", "2001:db8::7"},
+		{"ipv6 peer, ipv4 hop with port", "[::1]:5000", "198.51.100.4:51000", "198.51.100.4"},
+		{"ipv6 peer, ipv6 hop with port", "[::1]:5000", "[2001:db8::9]:443", "2001:db8::9"},
+		{"trusted hop with port is skipped", "10.1.2.3:12345", "203.0.113.9:1, 10.9.9.9:80", "203.0.113.9"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = tc.remote
+			req.Header.Set("X-Forwarded-For", tc.xff)
+			if got := getClientIP(req); got != tc.want {
+				t.Errorf("getClientIP() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// X-Real-Ip is set, not appended, so two values mean a client supplied one and
+// the proxy added another; neither can be trusted over the direct peer.
+func TestGetClientIP_DuplicateXRealIPFallsBackToPeer(t *testing.T) {
+	setTrustedProxyNetworksForTest(t, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Add("X-Real-Ip", "1.2.3.4")
+	req.Header.Add("X-Real-Ip", "203.0.113.9")
+
+	if got := getClientIP(req); got != "127.0.0.1" {
+		t.Errorf("duplicate X-Real-Ip must fall back to the direct peer, got %q", got)
+	}
+}
+
 // --- RateLimiter eviction tests ---
 
 func TestRateLimiter_HardCapEvictsOldest(t *testing.T) {
