@@ -31,13 +31,13 @@ class TestResponsive:
         expect(page.locator(".app-header")).to_be_visible()
         expect(page.locator(".main-content")).to_be_visible()
 
-        # Switch to Synthetic to verify static cards render on mobile
-        tabs = page.query_selector_all(".provider-tab")
-        for tab in tabs:
-            if "Synthetic" in (tab.inner_text() or ""):
-                tab.click()
-                page.wait_for_load_state("networkidle", timeout=10000)
-                break
+        # Switch to Synthetic through the provider sheet to verify static
+        # cards render on mobile.
+        if page.locator('#provider-tabs .provider-tab[data-provider="synthetic"]').count():
+            page.click("#provider-switcher-trigger")
+            expect(page.locator("#provider-switcher-panel")).to_be_visible()
+            page.click('#provider-tabs .provider-tab[data-provider="synthetic"]')
+            page.wait_for_load_state("networkidle", timeout=10000)
 
         page.wait_for_timeout(1000)
         cards = page.query_selector_all("article.quota-card")
@@ -53,11 +53,10 @@ class TestResponsive:
         expect(page.locator(".app-header")).to_be_visible()
         expect(page.locator(".main-content")).to_be_visible()
 
-        # Provider tabs should be visible
+        # The provider switcher should be visible
         page.wait_for_timeout(2000)
-        tabs = page.query_selector_all(".provider-tab")
-        if len(tabs) > 0:
-            assert any(tab.is_visible() for tab in tabs)
+        if page.locator("#provider-nav").count():
+            expect(page.locator("#provider-switcher-trigger")).to_be_visible()
 
     def test_desktop_1920x1080(self, page: Page) -> None:
         """Dashboard should render fully on a desktop viewport (1920x1080)."""
@@ -67,12 +66,14 @@ class TestResponsive:
         expect(page.locator(".app-header")).to_be_visible()
         expect(page.locator(".main-content")).to_be_visible()
 
-        # Provider tabs should be visible and not collapsed
+        # The provider navigation sits in one header row: the switcher and,
+        # when configured, the All link are visible without scrolling.
         page.wait_for_timeout(2000)
-        tabs = page.query_selector_all(".provider-tab")
-        if len(tabs) > 0:
-            for tab in tabs:
-                assert tab.is_visible()
+        if page.locator("#provider-nav").count():
+            expect(page.locator("#provider-switcher-trigger")).to_be_visible()
+            all_link = page.locator(".provider-nav-all")
+            if all_link.count():
+                expect(all_link).to_be_visible()
 
         # Footer should be visible
         expect(page.locator(".app-footer")).to_be_visible()

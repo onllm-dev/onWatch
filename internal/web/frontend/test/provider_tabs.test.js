@@ -1,136 +1,127 @@
-// The provider tab row scrolls horizontally and its active tab is server-rendered.
-// With many providers the row overflows, so on load setupProviderSelector()
-// scrolls the active tab into view and marks the edges that hide more tabs; the
-// account pickers live beside the page title so they never narrow the row.
+// The header has a permanent All link and a searchable provider switcher whose
+// options are links (?provider=x). These tests drive the switcher: open/close,
+// search, keyboard highlight and Enter, Escape with focus return, the saved
+// default, and the markup contract with dashboard.html.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 await import('../legacy.js');
 
-const { scrollActiveProviderTabIntoView, setupProviderSelector } = globalThis;
+const { setupProviderSelector } = globalThis;
 
-function tabRow({ scrollWidth, clientWidth, scrollLeft = 0 }) {
+function nav(current = 'codex') {
+  const option = (p, label) => `<a class="provider-tab${p === current ? ' active' : ''}" id="provider-option-${p}"
+      href="/?provider=${p}" data-provider="${p}" role="option" aria-selected="${p === current}">
+      <span class="provider-tab-label">${label}</span></a>`;
   document.body.innerHTML = `
-    <div class="provider-tabs" id="provider-tabs">
-      <button class="provider-tab" data-provider="anthropic">Anthropic</button>
-      <button class="provider-tab active" data-provider="codex">Codex</button>
-      <button class="provider-tab" data-provider="both">All</button>
-    </div>`;
-  const tabs = document.getElementById('provider-tabs');
-  // happy-dom does no layout: give the row the geometry of an overflowing one.
-  Object.defineProperty(tabs, 'scrollWidth', { value: scrollWidth, configurable: true });
-  Object.defineProperty(tabs, 'clientWidth', { value: clientWidth, configurable: true });
-  tabs.scrollLeft = scrollLeft;
-  return tabs;
+    <nav class="provider-nav" id="provider-nav" data-default-provider="anthropic">
+      <a class="provider-tab provider-nav-all" href="/?provider=both" data-provider="both">All</a>
+      <div class="provider-switcher">
+        <button type="button" id="provider-switcher-trigger" aria-expanded="false" aria-controls="provider-switcher-panel">Codex</button>
+        <div id="provider-switcher-panel" role="dialog" hidden>
+          <input type="search" id="provider-switcher-search">
+          <div class="provider-tabs" id="provider-tabs" role="listbox">
+            ${option('anthropic', 'Anthropic')}${option('codex', 'Codex')}${option('opencode', 'OpenCode Go')}
+          </div>
+          <p id="provider-switcher-empty" hidden>No provider matches.</p>
+        </div>
+      </div>
+    </nav>
+    <button id="elsewhere">elsewhere</button>`;
+  setupProviderSelector();
+  return {
+    trigger: document.getElementById('provider-switcher-trigger'),
+    panel: document.getElementById('provider-switcher-panel'),
+    search: document.getElementById('provider-switcher-search'),
+    option: (p) => document.getElementById(`provider-option-${p}`),
+  };
 }
+
+const key = (el, k) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+const highlighted = () => document.querySelector('.provider-tab.highlighted')?.dataset.provider;
 
 afterEach(() => {
   document.body.innerHTML = '';
+  localStorage.clear();
   vi.restoreAllMocks();
 });
 
-describe('provider tab activation', () => {
-  it('scrolls the active tab into view without scrolling the page', () => {
-    const tabs = tabRow({ scrollWidth: 1000, clientWidth: 400 });
-    const active = tabs.querySelector('.provider-tab.active');
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(active, 'scrollIntoView', { value: scrollIntoView, configurable: true });
-
-    setupProviderSelector();
-
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+describe('provider switcher', () => {
+  it('opens on click, focuses the search and highlights the current provider', () => {
+    const { trigger, panel, search } = nav('codex');
+    trigger.click();
+    expect(panel.hidden).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(search);
+    expect(highlighted()).toBe('codex');
+    expect(search.getAttribute('aria-activedescendant')).toBe('provider-option-codex');
   });
 
-  describe('once web fonts are in', () => {
-    let resolveFonts;
-    beforeEach(() => {
-      const ready = new Promise((r) => { resolveFonts = r; });
-      Object.defineProperty(document, 'fonts', { value: { ready }, configurable: true });
-    });
-    afterEach(() => {
-      delete document.fonts;
-    });
+  it('filters by name or key and says so when nothing matches', () => {
+    const { trigger, search, option } = nav();
+    trigger.click();
+    search.value = 'go';
+    search.dispatchEvent(new Event('input'));
+    expect(option('opencode').hidden).toBe(false);
+    expect(option('anthropic').hidden).toBe(true);
+    expect(highlighted()).toBe('opencode');
 
-    function setupWithSpy() {
-      const tabs = tabRow({ scrollWidth: 1000, clientWidth: 400 });
-      const scrollIntoView = vi.fn();
-      Object.defineProperty(tabs.querySelector('.provider-tab.active'), 'scrollIntoView', {
-        value: scrollIntoView,
-        configurable: true,
-      });
-      setupProviderSelector();
-      return { tabs, scrollIntoView };
-    }
-
-    it('scrolls the active tab into view again', async () => {
-      const { scrollIntoView } = setupWithSpy();
-
-      resolveFonts();
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(scrollIntoView).toHaveBeenCalledTimes(2);
-    });
-
-    it('leaves the row alone when the user scrolled it before the fonts loaded', async () => {
-      const { tabs, scrollIntoView } = setupWithSpy();
-
-      tabs.scrollLeft = 250;
-      resolveFonts();
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
-      expect(tabs.scrollLeft).toBe(250);
-    });
+    search.value = 'zzz';
+    search.dispatchEvent(new Event('input'));
+    expect(document.getElementById('provider-switcher-empty').hidden).toBe(false);
+    expect(highlighted()).toBeUndefined();
   });
 
-  it('keeps a scrolled-to tab clear of the 24px edge fade', () => {
-    const css = readFileSync(resolve(process.cwd(), '..', 'static', 'style.css'), 'utf8');
-    const block = css.match(/^\.provider-tabs\s*\{([^}]*)\}/m)[1];
-    expect(css).toMatch(/\.provider-tabs\.can-scroll-left\s*\{[^}]*#000 24px/);
-    expect(block).toMatch(/scroll-padding-inline:\s*24px;/);
+  it('moves the highlight with the arrow keys, wrapping, and opens it with Enter', () => {
+    const { trigger, search, option } = nav('codex');
+    trigger.click();
+    key(search, 'ArrowDown');
+    expect(highlighted()).toBe('opencode');
+    key(search, 'ArrowDown');
+    expect(highlighted()).toBe('anthropic');
+    key(search, 'ArrowUp');
+    expect(highlighted()).toBe('opencode');
+
+    const click = vi.fn((e) => e.preventDefault());
+    option('opencode').addEventListener('click', click);
+    key(search, 'Enter');
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('onwatch-default-provider')).toBe('opencode');
   });
 
-  it('does nothing when there is no tab row', () => {
-    expect(() => scrollActiveProviderTabIntoView()).not.toThrow();
+  it('closes on Escape and returns focus to the trigger', () => {
+    const { trigger, panel, search } = nav();
+    trigger.click();
+    key(search, 'Escape');
+    expect(panel.hidden).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes when the pointer goes down outside it', () => {
+    const { trigger, panel } = nav();
+    trigger.click();
+    document.getElementById('elsewhere').dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(panel.hidden).toBe(true);
+  });
+
+  it('opens from the keyboard with ArrowDown on the trigger', () => {
+    const { trigger, panel } = nav();
+    key(trigger, 'ArrowDown');
+    expect(panel.hidden).toBe(false);
+  });
+
+  it('remembers the All link as the default page too', () => {
+    nav();
+    const all = document.querySelector('.provider-nav-all');
+    all.addEventListener('click', (e) => e.preventDefault());
+    all.click();
+    expect(localStorage.getItem('onwatch-default-provider')).toBe('both');
+  });
+
+  it('does nothing without the nav', () => {
     expect(() => setupProviderSelector()).not.toThrow();
-  });
-});
-
-describe('provider tab overflow cue', () => {
-  it('marks the right edge when more tabs are hidden to the right', () => {
-    const tabs = tabRow({ scrollWidth: 1000, clientWidth: 400, scrollLeft: 0 });
-
-    scrollActiveProviderTabIntoView(tabs);
-
-    expect(tabs.classList.contains('can-scroll-right')).toBe(true);
-    expect(tabs.classList.contains('can-scroll-left')).toBe(false);
-  });
-
-  it('marks both edges mid-scroll and updates as the row scrolls', () => {
-    const tabs = tabRow({ scrollWidth: 1000, clientWidth: 400, scrollLeft: 0 });
-    setupProviderSelector();
-
-    tabs.scrollLeft = 300;
-    tabs.dispatchEvent(new Event('scroll'));
-    expect(tabs.classList.contains('can-scroll-left')).toBe(true);
-    expect(tabs.classList.contains('can-scroll-right')).toBe(true);
-
-    tabs.scrollLeft = 600;
-    tabs.dispatchEvent(new Event('scroll'));
-    expect(tabs.classList.contains('can-scroll-left')).toBe(true);
-    expect(tabs.classList.contains('can-scroll-right')).toBe(false);
-  });
-
-  it('shows no cue when every tab fits', () => {
-    const tabs = tabRow({ scrollWidth: 400, clientWidth: 400 });
-
-    scrollActiveProviderTabIntoView(tabs);
-
-    expect(tabs.classList.contains('can-scroll-left')).toBe(false);
-    expect(tabs.classList.contains('can-scroll-right')).toBe(false);
   });
 });
 
@@ -138,8 +129,15 @@ describe('dashboard header markup', () => {
   const html = readFileSync(resolve(process.cwd(), '..', 'templates', 'dashboard.html'), 'utf8');
   const header = html.slice(html.indexOf('<header class="app-header">'), html.indexOf('</header>'));
 
-  it('keeps the account pickers out of the header so they cannot narrow the tab row', () => {
+  it('renders providers as links in a labelled listbox behind a dialog trigger', () => {
     expect(header).toContain('id="provider-tabs"');
+    expect(header).toMatch(/id="provider-switcher-trigger"[^>]*aria-expanded="false"/);
+    expect(header).toMatch(/id="provider-switcher-panel" role="dialog"[^>]*hidden/);
+    expect(header).toMatch(/<a class="provider-tab [^"]*" id="provider-option-\{\{\.\}\}" href="\{\{\$\.BasePath\}\}\/\?provider=\{\{\.\}\}"/);
+    expect(header).toContain('data-default-provider="{{index .Providers 0}}"');
+  });
+
+  it('keeps the account pickers out of the header', () => {
     for (const id of ['codex-profile-dropdown', 'minimax-profile-dropdown', 'alibaba-profile-dropdown']) {
       expect(header).not.toContain(`id="${id}"`);
       expect(html).toContain(`id="${id}"`);

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 await import('../legacy.js');
 
 const {
+  allViewEntryIsWaiting,
   State,
   buildInsightCardsHTML,
   computeYMax,
@@ -404,5 +405,23 @@ describe('copy', () => {
     }
     const dashboard = readFileSync(resolve(process.cwd(), '../templates/dashboard.html'), 'utf8');
     expect(dashboard).not.toContain('Tokens per Request');
+  });
+});
+
+describe('All view waiting line', () => {
+  const empty = { provider: 'deepseek', quotas: [], historyRows: [], insights: { stats: [], insights: [] } };
+
+  it('groups a provider that has sent nothing, even with a title-only Getting Started insight', () => {
+    expect(allViewEntryIsWaiting(empty)).toBe(true);
+    expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [], insights: [{ title: 'Getting Started', description: 'Keep onWatch running' }] } })).toBe(true);
+  });
+
+  it('keeps a card for any data, including a stored balance with no quota cards', () => {
+    expect(allViewEntryIsWaiting({ ...empty, hasSnapshot: true })).toBe(false);
+    expect(allViewEntryIsWaiting({ ...empty, quotas: [{ name: 'five_hour' }] })).toBe(false);
+    expect(allViewEntryIsWaiting({ ...empty, historyRows: [{ capturedAt: '2026-12-06T00:00:00Z' }] })).toBe(false);
+    expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [{ label: 'Balance', value: '$4' }], insights: [] } })).toBe(false);
+    expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [], insights: [{ title: 'Rate', metric: '2%/hr' }] } })).toBe(false);
+    expect(allViewEntryIsWaiting({ ...empty, accountsGroup: [] })).toBe(false);
   });
 });

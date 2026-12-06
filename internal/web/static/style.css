@@ -106,7 +106,7 @@
   --transition-slow: 300ms ease;
 
   /* Layout Density Tokens */
-  --layout-max-width: 1400px;
+  --layout-max-width: 1680px;
   --layout-card-min: 280px;
   --layout-insight-min: 140px;
   --layout-gap: 20px;
@@ -247,7 +247,7 @@ body {
 }
 
 body.layout-normal {
-  --layout-max-width: 1400px;
+  --layout-max-width: 1680px;
   --layout-card-min: 280px;
   --layout-insight-min: 140px;
   --layout-gap: 20px;
@@ -271,7 +271,7 @@ body.layout-wide {
 }
 
 body.layout-default {
-  --layout-max-width: 1400px;
+  --layout-max-width: 1680px;
   --layout-card-min: 280px;
   --layout-insight-min: 140px;
   --layout-gap: 20px;
@@ -351,36 +351,121 @@ button, input, select { font-family: inherit; }
   letter-spacing: -0.02em;
 }
 
-/* Provider Tabs */
+/* Provider navigation: a permanent All link plus a searchable switcher.
+   Every option is a .provider-tab link inside the switcher panel. */
+.provider-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-1);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.provider-nav-all {
+  border: 1px solid transparent;
+  min-height: 36px;
+}
+.provider-switcher {
+  position: relative;
+  min-width: 0;
+}
+.provider-switcher-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  max-width: 280px;
+  padding: 6px 10px 6px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-size: var(--text-label);
+  font-weight: 600;
+  cursor: pointer;
+}
+.provider-switcher-trigger:not(.has-current) { color: var(--text-secondary); font-weight: 500; }
+.provider-switcher-trigger:hover { border-color: var(--accent-teal); }
+.provider-switcher-trigger:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.provider-switcher-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.provider-switcher-chevron {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform var(--transition-fast);
+}
+.provider-switcher-trigger[aria-expanded="true"] .provider-switcher-chevron { transform: rotate(180deg); }
+.provider-switcher-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 280px;
+  max-height: min(70vh, 520px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+.provider-switcher-panel[hidden] { display: none; }
+.provider-switcher-search {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-primary);
+  font-size: var(--text-label);
+}
+.provider-switcher-search:focus { outline: 2px solid var(--border-focus); outline-offset: 0; }
 .provider-tabs {
   display: flex;
+  flex-direction: column;
   gap: 2px;
-  background: var(--surface-inset);
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  margin-left: 4px;
-  /* Absorb extra width; scroll when custom labels make tabs wider than the header. */
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  /* Edge fades are toggled from JS by updateProviderTabOverflow() so a row that
-     fits shows no affordance and a scrollable row hints at the hidden tabs.
-     The padding keeps a tab scrolled into view clear of the 24px fade. */
-  scroll-padding-inline: 24px;
+  overflow-y: auto;
+  min-height: 0;
 }
-.provider-tabs.can-scroll-left {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
+.provider-tabs .provider-tab {
+  display: flex;
+  min-height: 36px;
+  padding: 6px 10px;
 }
-.provider-tabs.can-scroll-right {
-  -webkit-mask-image: linear-gradient(to left, transparent 0, #000 24px, #000 100%);
-  mask-image: linear-gradient(to left, transparent 0, #000 24px, #000 100%);
+.provider-tabs .provider-tab.highlighted { background: var(--surface-inset); color: var(--text-primary); }
+.provider-tabs .provider-tab.active { box-shadow: none; background: var(--accent-teal-muted); }
+.provider-tab[hidden] { display: none !important; }
+.provider-switcher-empty {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-label);
+  color: var(--text-muted);
 }
-.provider-tabs.can-scroll-left.can-scroll-right {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+/* Phones: the panel is a bottom sheet with room for thumbs. */
+@media (max-width: 600px) {
+  .provider-switcher { position: static; }
+  .provider-switcher-trigger { max-width: 52vw; }
+  .provider-switcher-panel {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 75vh;
+    padding: var(--space-4);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+  .provider-tabs .provider-tab { min-height: 44px; }
 }
 .provider-tab {
   display: inline-flex;
@@ -1239,9 +1324,7 @@ button, input, select { font-family: inherit; }
   font-size: var(--text-caption);
   color: var(--on-surface-variant);
   margin-top: 4px;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-container);
+  color: var(--text-muted);
 }
 .card-freshness.stale {
   color: var(--outline);
@@ -2602,10 +2685,6 @@ button, input, select { font-family: inherit; }
   .welcome-title { font-size: var(--text-section); }
   .both-view { grid-template-columns: 1fr; gap: 16px; }
   .chart-container.both-charts { grid-template-columns: 1fr; }
-  /* The tabs take their own full-width, single scrollable row under the
-     brand and controls instead of being squeezed beside them. */
-  .provider-tabs { margin-left: 0; flex: 1 1 100%; max-width: 100%; order: 1; }
-  .provider-tab { padding: 5px 12px; font-size: var(--text-caption); }
 }
 
 @media (max-width: 480px) {
@@ -2627,8 +2706,10 @@ button, input, select { font-family: inherit; }
     padding: 16px;
     border-radius: var(--radius-md);
   }
-  .insights-stats { grid-template-columns: 1fr; }
+  .insights-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .insight-stat { padding: 12px 8px; }
   .chart-container { height: 220px; }
+  .table-legend { display: none; }
   .data-table { font-size: var(--text-caption); }
   .data-table th, .data-table td { padding: 8px 6px; }
   .modal-content { width: 100%; max-width: 100%; max-height: 100vh; border-radius: 0; }
@@ -4699,4 +4780,156 @@ body.accounts-overview-mode #sessions-section {
 .insights-more-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 @media (max-width: 480px) {
   .insights-cards .insight-card-values { flex-direction: column; align-items: flex-end; gap: 0; }
+}
+
+/* ═══════════════════════════════════════════
+   Provider page layout
+   ═══════════════════════════════════════════ */
+
+/* Chart and insights share a row on wide screens: the chart takes two
+   thirds, the insights a column beside it. Below 1280px they stack. */
+.overview-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--layout-gap);
+  margin-bottom: 24px;
+}
+.overview-split > section { margin-bottom: 0; }
+@media (min-width: 1280px) {
+  .overview-split {
+    grid-template-columns: minmax(0, 2fr) minmax(380px, 1fr);
+    align-items: stretch;
+  }
+  .overview-split > .chart-section { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; }
+  .overview-split > .chart-section .chart-container { flex: 1; min-height: 300px; }
+  .overview-split > .insights-panel { grid-column: 2; grid-row: 1; }
+  .overview-split .insights-stats {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    max-width: none;
+  }
+  .overview-split .insights-cards .insight-card-values {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+}
+
+/* Insight rows are quiet: a neutral row with a colored icon. Only warnings
+   and problems get a light tint. */
+.insights-cards .insight-card.severity-positive,
+.insights-cards .insight-card.severity-info {
+  background: var(--surface-card-alt);
+  border-color: var(--border-light);
+}
+.insights-cards .insight-card.severity-warning {
+  background: color-mix(in srgb, var(--status-warning) 8%, var(--surface-card-alt));
+}
+.insights-cards .insight-card.severity-negative {
+  background: color-mix(in srgb, var(--status-danger) 8%, var(--surface-card-alt));
+}
+
+/* Navigation links are controls, not prose links. */
+.provider-tab, .provider-nav-all { text-decoration: none; }
+.provider-nav-all {
+  padding: 6px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.provider-nav-all:hover { border-color: var(--accent-teal); color: var(--text-primary); background: transparent; }
+.provider-nav-all.active {
+  background: var(--accent-teal-muted);
+  border-color: color-mix(in srgb, var(--accent-teal) 40%, var(--border-default));
+  box-shadow: none;
+}
+
+/* Phones: two header rows. Brand and actions on the first, All and the
+   provider switcher across the second. */
+@media (max-width: 600px) {
+  .app-header { flex-wrap: wrap; row-gap: 10px; }
+  .app-header .brand-text { display: none; }
+  .header-actions { margin-left: auto; gap: 6px; }
+  .last-updated { display: none; }
+  .header-controls { gap: 4px; }
+  .provider-nav { order: 10; flex: 1 1 100%; margin-left: 0; }
+  .provider-switcher { flex: 1; }
+  .provider-switcher-trigger { width: 100%; max-width: none; justify-content: space-between; }
+  .provider-switcher-chevron { margin-left: auto; }
+}
+
+/* ═══════════════════════════════════════════
+   All providers view
+   ═══════════════════════════════════════════
+   Provider cards sit two across on wide screens; a multi-account group and
+   the waiting line span the row. Each title links to the provider page. */
+@media (min-width: 1280px) {
+  .all-providers-view {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .all-providers-view > .provider-card-wide,
+  .all-providers-view > .provider-card[data-api-integrations-link="true"] { grid-column: 1 / -1; }
+}
+.provider-card-link {
+  color: var(--text-primary);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.provider-card-link:hover { color: var(--accent-teal-ink); text-decoration: underline; text-underline-offset: 3px; }
+.provider-card-link:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 4px; }
+.provider-card-header { padding: 12px 16px; }
+.provider-card-body { padding: 16px; }
+.all-providers-view .provider-kpis {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+}
+.all-providers-view .provider-kpi-card { padding: 14px 16px; }
+.all-providers-view .provider-kpi-card .usage-percent { font-size: var(--text-section); }
+.all-providers-view .provider-chart-empty { padding: 8px 0 0; }
+.provider-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-label);
+  color: var(--text-muted);
+}
+.provider-waiting-label { font-weight: 600; margin-right: var(--space-1); }
+.provider-waiting-link {
+  padding: 2px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+/* Compact KPI cards inside All view columns: one-line titles, the countdown
+   chip carries the reset, and summary tiles are quiet. */
+.all-providers-view .provider-kpi-card .quota-title {
+  font-size: var(--text-caption);
+  min-width: 0;
+}
+.all-providers-view .provider-kpi-card .countdown {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+}
+.all-providers-view .provider-kpi-card .quota-title-block { min-width: 0; }
+.all-providers-view .provider-kpi-card .reset-time { display: none; }
+.all-providers-view .provider-kpi-card .card-footer { margin-top: var(--space-2); }
+.all-providers-view .provider-mini-insight {
+  min-height: 0;
+  background: var(--surface-card-alt);
+  border-color: var(--border-light);
+}
+.all-providers-view .provider-mini-insight.severity-warning {
+  background: color-mix(in srgb, var(--status-warning) 8%, var(--surface-card-alt));
+}
+.all-providers-view .provider-mini-insight.severity-negative {
+  background: color-mix(in srgb, var(--status-danger) 8%, var(--surface-card-alt));
 }

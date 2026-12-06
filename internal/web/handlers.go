@@ -4443,6 +4443,7 @@ func (h *Handler) buildOpenRouterCurrentOK() (response map[string]interface{}, r
 
 		if latest != nil {
 			hasData = true
+			response["hasData"] = true
 			response["capturedAt"] = latest.CapturedAt.Format(time.RFC3339)
 			credits := map[string]interface{}{
 				"name":        "Credits",

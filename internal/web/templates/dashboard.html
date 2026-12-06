@@ -8,18 +8,49 @@
             <span class="brand-text">onWatch</span>
         </a>
         {{if gt (len .Providers) 1}}
-        <div class="provider-tabs" id="provider-tabs" role="tablist" aria-label="Select provider">
-            {{range .Providers}}
-            {{$iconFile := .}}{{if eq . "codex"}}{{$iconFile = "openai"}}{{else if eq . "both"}}{{$iconFile = "all"}}{{end}}
-            {{$iconURL := printf "%s/static/icons/%s.svg" $.BasePath $iconFile}}
-            <button class="provider-tab {{if eq . $.CurrentProvider}}active{{end}}"
-                    data-provider="{{.}}" role="tab" aria-selected="{{if eq . $.CurrentProvider}}true{{else}}false{{end}}">
-                {{/* Real <img>: Safari often fails CSS mask-image + custom properties; img works everywhere. */}}
-                <img class="provider-tab-icon" src="{{$iconURL}}" width="14" height="14" alt="" decoding="async" aria-hidden="true">
-                <span class="provider-tab-label">{{$label := index $.ProviderLabels .}}{{if $label}}{{$label}}{{else}}{{.}}{{end}}</span>
-            </button>
-            {{end}}
-        </div>
+        {{/* All is a permanent destination; every other provider sits in a
+             searchable switcher, so the header never runs out of width however
+             many providers are configured. Options are links: deep links, new
+             tabs and back/forward all work. The data-provider order is the
+             server order (the first one is the default page). */}}
+        <nav class="provider-nav" id="provider-nav" aria-label="Providers" data-default-provider="{{index .Providers 0}}">
+            {{range .Providers}}{{if eq . "both"}}
+            <a class="provider-tab provider-nav-all {{if eq . $.CurrentProvider}}active{{end}}" href="{{$.BasePath}}/?provider=both"
+               data-provider="both"{{if eq . $.CurrentProvider}} aria-current="page"{{end}}>
+                <img class="provider-tab-icon" src="{{$.BasePath}}/static/icons/all.svg" width="14" height="14" alt="" decoding="async" aria-hidden="true">
+                <span class="provider-tab-label">{{$label := index $.ProviderLabels .}}{{if $label}}{{$label}}{{else}}All{{end}}</span>
+            </a>
+            {{end}}{{end}}
+            <div class="provider-switcher" id="provider-switcher">
+                {{$current := ""}}{{range .Providers}}{{if and (eq . $.CurrentProvider) (ne . "both")}}{{$current = .}}{{end}}{{end}}
+                <button type="button" class="provider-switcher-trigger{{if $current}} has-current{{end}}" id="provider-switcher-trigger"
+                        aria-haspopup="dialog" aria-expanded="false" aria-controls="provider-switcher-panel">
+                    {{if $current}}{{$iconFile := $current}}{{if eq $current "codex"}}{{$iconFile = "openai"}}{{end}}
+                    <img class="provider-tab-icon" src="{{$.BasePath}}/static/icons/{{$iconFile}}.svg" width="14" height="14" alt="" decoding="async" aria-hidden="true">
+                    <span class="provider-switcher-label">{{$label := index $.ProviderLabels $current}}{{if $label}}{{$label}}{{else}}{{$current}}{{end}}</span>
+                    {{else}}
+                    <span class="provider-switcher-label">Providers</span>
+                    {{end}}
+                    <svg class="provider-switcher-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+                <div class="provider-switcher-panel" id="provider-switcher-panel" role="dialog" aria-label="Switch provider" hidden>
+                    <input type="search" class="provider-switcher-search" id="provider-switcher-search" placeholder="Search providers"
+                           aria-label="Search providers" aria-controls="provider-tabs" autocomplete="off" spellcheck="false">
+                    <div class="provider-tabs" id="provider-tabs" role="listbox" aria-label="Providers">
+                        {{range .Providers}}{{if ne . "both"}}
+                        {{$iconFile := .}}{{if eq . "codex"}}{{$iconFile = "openai"}}{{end}}
+                        <a class="provider-tab {{if eq . $.CurrentProvider}}active{{end}}" id="provider-option-{{.}}" href="{{$.BasePath}}/?provider={{.}}"
+                           data-provider="{{.}}" role="option" aria-selected="{{if eq . $.CurrentProvider}}true{{else}}false{{end}}">
+                            {{/* Real <img>: Safari often fails CSS mask-image + custom properties; img works everywhere. */}}
+                            <img class="provider-tab-icon" src="{{$.BasePath}}/static/icons/{{$iconFile}}.svg" width="14" height="14" alt="" decoding="async" aria-hidden="true">
+                            <span class="provider-tab-label">{{$label := index $.ProviderLabels .}}{{if $label}}{{$label}}{{else}}{{.}}{{end}}</span>
+                        </a>
+                        {{end}}{{end}}
+                    </div>
+                    <p class="provider-switcher-empty" id="provider-switcher-empty" hidden>No provider matches.</p>
+                </div>
+            </div>
+        </nav>
         {{end}}
         <div class="header-actions">
             <button class="header-btn" id="refresh-btn" aria-label="Refresh data" title="Refresh now">
@@ -79,7 +110,7 @@
 
     <main id="main-content" class="main-content">
         <div class="welcome-banner">
-            <h1 class="welcome-title">Dashboard</h1>
+            <h1 class="welcome-title">{{if eq .CurrentProvider "both"}}All providers{{else}}{{$t := index .ProviderLabels .CurrentProvider}}{{if $t}}{{$t}}{{else}}Dashboard{{end}}{{end}}</h1>
             {{/* Account pickers sit beside the page title, not in the header, so
                  they never take width from the provider tab row. */}}
             <div class="codex-profile-dropdown" id="codex-profile-dropdown" style="display: none;">
@@ -379,6 +410,10 @@
         </div>
         {{end}}
 
+        {{/* On provider pages the chart and the insights share a row on wide
+             screens (chart 2/3, insights 1/3) and stack below that. */}}
+        {{$split := and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "api-integrations")}}
+        {{if $split}}<div class="overview-split">{{end}}
         {{if eq .CurrentProvider "api-integrations"}}
         <div class="api-integrations-insights-panels">
             <section class="insights-panel" id="api-integrations-all-time-insights-panel">
@@ -462,6 +497,7 @@
             </div>
         </section>
         {{end}}
+        {{if $split}}</div>{{end}}
 
         {{if eq .CurrentProvider "api-integrations"}}
         <section class="sessions-section api-integrations-health-section" id="api-integrations-health-section">
