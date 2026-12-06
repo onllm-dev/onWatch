@@ -174,7 +174,7 @@ func applyOllamaOverrides(s *OllamaSnapshot, monthlyLimit float64, resetDay int)
 		}
 		if monthlyLimit > 0 {
 			q.Limit = monthlyLimit
-			q.Utilization = q.Used / monthlyLimit * 100
+			q.Utilization = clampOllamaPercent(q.Used / monthlyLimit * 100)
 			s.MonthlyLimitUSD = monthlyLimit
 		}
 		if anchor := OllamaResetAnchor(resetDay, nil, s.CapturedAt); anchor != nil {

@@ -129,6 +129,52 @@ func TestOllamaBalanceZerosAndPercentageUnits(t *testing.T) {
 	}
 }
 
+// A refund, grant or negative reported balance must not produce a negative
+// spent amount or a utilization outside 0-100.
+func TestBuildOllamaSnapshotClampsMonthlyUsage(t *testing.T) {
+	cases := []struct {
+		name     string
+		balance  string
+		wantUsed float64
+		wantUtil float64
+	}{
+		{
+			name:     "balance above allowance",
+			balance:  `{"included":{"balance_usd":120,"allowance_usd":100,"period":{"from":"2026-09-15T00:00:00Z","until":"2026-10-15T00:00:00Z"}},"purchased":{"balance_usd":0}}`,
+			wantUsed: 0,
+			wantUtil: 0,
+		},
+		{
+			name:     "negative balance",
+			balance:  `{"included":{"balance_usd":-20,"allowance_usd":100,"period":{"from":"2026-09-15T00:00:00Z","until":"2026-10-15T00:00:00Z"}},"purchased":{"balance_usd":0}}`,
+			wantUsed: 120,
+			wantUtil: 100,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			balance, err := ParseOllamaBalance([]byte(tc.balance))
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap := BuildOllamaSnapshot(balance, nil, nil, "", time.Now())
+			if !closeOllama(snap.MonthlyUsedUSD, tc.wantUsed) {
+				t.Errorf("monthly used = %v, want %v", snap.MonthlyUsedUSD, tc.wantUsed)
+			}
+			if len(snap.Quotas) != 1 {
+				t.Fatalf("quotas = %+v", snap.Quotas)
+			}
+			q := snap.Quotas[0]
+			if !closeOllama(q.Used, tc.wantUsed) || !closeOllama(q.Utilization, tc.wantUtil) {
+				t.Errorf("quota used/util = %v/%v, want %v/%v", q.Used, q.Utilization, tc.wantUsed, tc.wantUtil)
+			}
+			if q.Utilization < 0 || q.Utilization > 100 {
+				t.Errorf("utilization %v outside 0-100", q.Utilization)
+			}
+		})
+	}
+}
+
 // A field that some plan does not return must stay unknown instead of failing
 // the whole poll or becoming a reported zero.
 func TestParseOllamaBalanceKeepsQuotasWithMissingFields(t *testing.T) {

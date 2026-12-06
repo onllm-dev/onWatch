@@ -248,6 +248,18 @@ func ParseOllamaMe(data []byte) (*OllamaMeResponse, error) {
 	return &resp, nil
 }
 
+// clampOllamaPercent keeps a utilization percentage within the range the
+// dashboard and cycle tracker expect.
+func clampOllamaPercent(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
 // ollamaReportedReset returns nil when the API did not report a reset time.
 func ollamaReportedReset(t time.Time) *time.Time {
 	if t.IsZero() {
@@ -270,10 +282,16 @@ func BuildOllamaSnapshot(balance *OllamaBalanceResponse, usage *OllamaUsageRespo
 		i := balance.Included
 		if i.BalanceUSD != nil && i.AllowanceUSD != nil {
 			snap.MonthlyLimitUSD = *i.AllowanceUSD
+			// A refund or grant can push the remaining balance above the
+			// allowance, and a negative balance can push spend past it. Keep
+			// the reported spend non-negative and clamp the percentage.
 			snap.MonthlyUsedUSD = *i.AllowanceUSD - *i.BalanceUSD
+			if snap.MonthlyUsedUSD < 0 {
+				snap.MonthlyUsedUSD = 0
+			}
 			util := 0.0
 			if snap.MonthlyLimitUSD > 0 {
-				util = snap.MonthlyUsedUSD / snap.MonthlyLimitUSD * 100
+				util = clampOllamaPercent(snap.MonthlyUsedUSD / snap.MonthlyLimitUSD * 100)
 			}
 			var reset *time.Time
 			if i.Period != nil {

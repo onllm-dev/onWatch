@@ -221,6 +221,20 @@ func TestOllamaClient_FetchSnapshot(t *testing.T) {
 	assertOllamaRawJSON(t, snap.RawJSON, ollamaBalanceFixture, ollamaUsageFixture)
 }
 
+func TestApplyOllamaOverridesClampsUtilization(t *testing.T) {
+	snap := &OllamaSnapshot{
+		CapturedAt: fixedOllamaNow(),
+		Quotas: []OllamaQuota{{
+			Name: OllamaQuotaMonthly, Used: 50, Limit: 100, Utilization: 50, Format: OllamaQuotaFormatCurrency,
+		}},
+	}
+	applyOllamaOverrides(snap, 10, 0)
+	q := snap.Quotas[0]
+	if q.Limit != 10 || snap.MonthlyLimitUSD != 10 || q.Utilization != 100 {
+		t.Errorf("override quota = %+v, monthly limit = %v", q, snap.MonthlyLimitUSD)
+	}
+}
+
 func TestOllamaClient_MonthlyOverrides(t *testing.T) {
 	srv, _ := newOllamaTestServer(t, ollamaOK(ollamaBalanceFixture), ollamaOK(ollamaUsageFixture), ollamaOK(ollamaMeFixture))
 	client := newOllamaSyntheticClient(srv.URL, withOllamaNow(fixedOllamaNow), WithOllamaMonthlyLimit(40), WithOllamaResetDay(5))
