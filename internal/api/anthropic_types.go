@@ -269,8 +269,11 @@ type AnthropicQuota struct {
 type AnthropicSnapshot struct {
 	ID         int64
 	CapturedAt time.Time
-	Quotas     []AnthropicQuota
-	RawJSON    string
+	// AccountID is the provider_accounts id of the Claude login this sample
+	// belongs to. 0 means the System default account.
+	AccountID int64
+	Quotas    []AnthropicQuota
+	RawJSON   string
 }
 
 // anthropicDisplayNames maps API keys to human-readable labels.

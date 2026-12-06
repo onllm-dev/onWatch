@@ -1,0 +1,201 @@
+package store
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/onllm-dev/onwatch/v2/internal/api"
+)
+
+// A database from before multi-account: Anthropic tables without account_id,
+// and Codex already owning provider_accounts id 1. Opening it must move every
+// existing Anthropic row to the real default Anthropic account, whose id is
+// not 1. Rows an older build writes later (account_id left at 0) are adopted
+// by the default account on the next open, since older builds track only it.
+func TestAnthropicAccountMigrationBackfillsToRealDefaultID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE provider_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL, metadata TEXT, UNIQUE(provider, name))`,
+		`INSERT INTO provider_accounts (id, provider, name, created_at) VALUES (1, 'codex', 'default', '2026-01-01T00:00:00Z')`,
+		`CREATE TABLE anthropic_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, captured_at TEXT NOT NULL, raw_json TEXT NOT NULL DEFAULT '', quota_count INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE anthropic_quota_values (id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_id INTEGER NOT NULL, quota_name TEXT NOT NULL, utilization REAL NOT NULL, resets_at TEXT)`,
+		`CREATE TABLE anthropic_reset_cycles (id INTEGER PRIMARY KEY AUTOINCREMENT, quota_name TEXT NOT NULL, cycle_start TEXT NOT NULL, cycle_end TEXT, resets_at TEXT, peak_utilization REAL NOT NULL DEFAULT 0, total_delta REAL NOT NULL DEFAULT 0)`,
+		`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count) VALUES ('` + time.Now().UTC().Format(time.RFC3339Nano) + `', '{}', 1)`,
+		`INSERT INTO anthropic_quota_values (snapshot_id, quota_name, utilization) VALUES (1, 'five_hour', 42)`,
+		`INSERT INTO anthropic_reset_cycles (quota_name, cycle_start) VALUES ('five_hour', '` + time.Now().UTC().Format(time.RFC3339Nano) + `')`,
+	} {
+		if _, err := old.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	old.Close()
+
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultID := s.AnthropicDefaultAccountID()
+	if defaultID <= 1 {
+		t.Fatalf("default anthropic account id = %d, want a real row other than Codex's 1", defaultID)
+	}
+	for _, table := range []string{"anthropic_snapshots", "anthropic_reset_cycles"} {
+		var other int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE account_id <> ?`, defaultID).Scan(&other); err != nil {
+			t.Fatal(err)
+		}
+		if other != 0 {
+			t.Errorf("%s: %d rows not on the default account", table, other)
+		}
+	}
+	latest, err := s.QueryLatestAnthropic()
+	if err != nil || latest == nil || len(latest.Quotas) != 1 || latest.Quotas[0].Utilization != 42 {
+		t.Fatalf("latest after migration = %+v, %v", latest, err)
+	}
+	if latest.AccountID != defaultID {
+		t.Errorf("latest.AccountID = %d, want %d", latest.AccountID, defaultID)
+	}
+
+	// An older build run against this database after the upgrade writes rows
+	// without account_id (the column default, 0). Reopening with this build
+	// must not hide them.
+	if _, err := s.db.Exec(`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count) VALUES (?, '{}', 0)`,
+		time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO anthropic_reset_cycles (quota_name, cycle_start) VALUES ('seven_day', ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.AnthropicDefaultAccountID() != defaultID {
+		t.Fatalf("default id changed across opens: %d -> %d", defaultID, s.AnthropicDefaultAccountID())
+	}
+	for _, table := range []string{"anthropic_snapshots", "anthropic_reset_cycles"} {
+		var placeholder int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE account_id = 0`).Scan(&placeholder); err != nil {
+			t.Fatal(err)
+		}
+		if placeholder != 0 {
+			t.Errorf("%s: %d rows from an older build left on account 0 after reopen", table, placeholder)
+		}
+	}
+	if c, _ := s.QueryActiveAnthropicCycle("seven_day"); c == nil {
+		t.Error("the older build's seven_day cycle is not on the default account")
+	}
+}
+
+// A quota only one plan has (Weekly Fable on Max) stays on that account: the
+// other account's latest-per-quota, latest snapshot and cycles never show it.
+func TestAnthropicPlanOnlyQuotaStaysOnItsAccount(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pro, err := s.EnsureAnthropicAccount("uuid-pro", "Pro", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxID, err := s.EnsureAnthropicAccount("uuid-max", "Max", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	reset := now.Add(3 * time.Hour)
+	if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{CapturedAt: now.Add(-time.Minute), AccountID: pro, Quotas: []api.AnthropicQuota{
+		{Name: "five_hour", Utilization: 10, ResetsAt: &reset},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{CapturedAt: now, AccountID: maxID, Quotas: []api.AnthropicQuota{
+		{Name: "five_hour", Utilization: 70, ResetsAt: &reset},
+		{Name: "seven_day_scoped_fable", Utilization: 30, ResetsAt: &reset},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateAnthropicCycleForAccount(maxID, "seven_day_scoped_fable", now, &reset); err != nil {
+		t.Fatal(err)
+	}
+
+	names := func(accountID int64) map[string]float64 {
+		latest, err := s.QueryAnthropicLatestPerQuotaForAccount(accountID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]float64{}
+		for _, q := range latest {
+			out[q.Name] = q.Utilization
+		}
+		return out
+	}
+	if got := names(pro); len(got) != 1 || got["five_hour"] != 10 {
+		t.Errorf("Pro latest per quota = %v, want only five_hour at 10", got)
+	}
+	if got := names(maxID); got["five_hour"] != 70 || got["seven_day_scoped_fable"] != 30 {
+		t.Errorf("Max latest per quota = %v", got)
+	}
+	// The default-account wrapper is the Pro account, even though Max wrote last.
+	if latest, _ := s.QueryLatestAnthropic(); latest == nil || latest.Quotas[0].Utilization != 10 {
+		t.Errorf("QueryLatestAnthropic = %+v, want Pro's 10%%", latest)
+	}
+	if c, _ := s.QueryActiveAnthropicCycleForAccount(pro, "seven_day_scoped_fable"); c != nil {
+		t.Error("Pro has a Fable cycle")
+	}
+	if c, _ := s.QueryActiveAnthropicCycleForAccount(maxID, "seven_day_scoped_fable"); c == nil {
+		t.Error("Max lost its Fable cycle")
+	}
+}
+
+func TestEnsureAnthropicAccountIdentity(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	def, err := s.EnsureAnthropicAccount("uuid-a", "Alice", true)
+	if err != nil || def != s.AnthropicDefaultAccountID() {
+		t.Fatalf("default = %d, %v", def, err)
+	}
+	// Another config dir signed in to the System default's account maps to it.
+	if id, err := s.EnsureAnthropicAccount("uuid-a", "Alice", false); err != nil || id != def {
+		t.Errorf("same login as default = %d, %v; want %d", id, err, def)
+	}
+	b1, err := s.EnsureAnthropicAccount("uuid-b", "Bob", false)
+	if err != nil || b1 == def {
+		t.Fatalf("second login = %d, %v", b1, err)
+	}
+	// Two dirs with one login share a row; a new label updates it.
+	b2, err := s.EnsureAnthropicAccount("uuid-b", "Bob Max", false)
+	if err != nil || b2 != b1 {
+		t.Fatalf("same login again = %d, %v; want %d", b2, err, b1)
+	}
+	if _, err := s.EnsureAnthropicAccount("", "", false); err == nil {
+		t.Error("an empty identity must be refused, never merged into an arbitrary account")
+	}
+	accounts, err := s.QueryAnthropicAccounts()
+	if err != nil || len(accounts) != 2 {
+		t.Fatalf("accounts = %+v, %v", accounts, err)
+	}
+	if !accounts[0].IsDefault || accounts[0].Name != "default" || accounts[0].Label != "Alice" {
+		t.Errorf("first account = %+v, want the System default", accounts[0])
+	}
+	if accounts[1].ID != b1 || accounts[1].Label != "Bob Max" || accounts[1].Name == "default" {
+		t.Errorf("second account = %+v", accounts[1])
+	}
+	// Codex's default row is untouched and still id 1.
+	var codexName string
+	if err := s.db.QueryRow(`SELECT name FROM provider_accounts WHERE id = 1`).Scan(&codexName); err != nil || codexName != "default" {
+		t.Errorf("provider_accounts id 1 = %q, %v", codexName, err)
+	}
+}

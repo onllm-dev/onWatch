@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -343,8 +344,15 @@ func (s *Store) getBadAnthropicCycles(quotaName string) ([]*AnthropicResetCycle,
 
 // recalculateAnthropicCycle splits a bad cycle into proper sub-cycles based on reset times
 func (s *Store) recalculateAnthropicCycle(cycle *AnthropicResetCycle, quotaName string, logger *slog.Logger) (bool, int, int, error) {
+	// The replacement cycles stay on the bad cycle's account, and only that
+	// account's snapshots decide where the boundaries are.
+	accountID := s.anthropicDefaultAccountID
+	if err := s.db.QueryRow(`SELECT account_id FROM anthropic_reset_cycles WHERE id = ?`, cycle.ID).Scan(&accountID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, 0, 0, fmt.Errorf("failed to read cycle account: %w", err)
+	}
+	accountID = s.anthropicAccount(accountID)
 	// Get all snapshots within this cycle's time range
-	snapshots, err := s.getAnthropicSnapshotsInRange(quotaName, cycle.CycleStart, *cycle.CycleEnd)
+	snapshots, err := s.getAnthropicSnapshotsInRangeForAccount(accountID, quotaName, cycle.CycleStart, *cycle.CycleEnd)
 	if err != nil {
 		return false, 0, 0, err
 	}
@@ -406,14 +414,15 @@ func (s *Store) recalculateAnthropicCycle(cycle *AnthropicResetCycle, quotaName 
 		// Insert the new cycle
 		_, err := tx.Exec(`
 			INSERT INTO anthropic_reset_cycles
-			(quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta)
-			VALUES (?, ?, ?, ?, ?, ?)`,
+			(quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta, account_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			quotaName,
 			prevBoundary.Format(time.RFC3339Nano),
 			boundary.Time.Format(time.RFC3339Nano),
 			resetsAtVal,
 			peak,
 			delta,
+			accountID,
 		)
 		if err != nil {
 			return false, 0, 0, fmt.Errorf("failed to insert sub-cycle: %w", err)
@@ -443,14 +452,15 @@ func (s *Store) recalculateAnthropicCycle(cycle *AnthropicResetCycle, quotaName 
 
 		_, err := tx.Exec(`
 			INSERT INTO anthropic_reset_cycles
-			(quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta)
-			VALUES (?, ?, ?, ?, ?, ?)`,
+			(quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta, account_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			quotaName,
 			prevBoundary.Format(time.RFC3339Nano),
 			cycle.CycleEnd.Format(time.RFC3339Nano),
 			resetsAtVal,
 			peak,
 			delta,
+			accountID,
 		)
 		if err != nil {
 			return false, 0, 0, fmt.Errorf("failed to insert final sub-cycle: %w", err)
@@ -478,16 +488,23 @@ type resetBoundary struct {
 	ResetsAt *time.Time
 }
 
-// getAnthropicSnapshotsInRange returns snapshots for a quota within a time range
+// getAnthropicSnapshotsInRange returns the System default account's snapshots
+// for a quota within a time range.
 func (s *Store) getAnthropicSnapshotsInRange(quotaName string, start, end time.Time) ([]snapshotPoint, error) {
+	return s.getAnthropicSnapshotsInRangeForAccount(s.anthropicDefaultAccountID, quotaName, start, end)
+}
+
+// getAnthropicSnapshotsInRangeForAccount returns one account's snapshots for a
+// quota within a time range.
+func (s *Store) getAnthropicSnapshotsInRangeForAccount(accountID int64, quotaName string, start, end time.Time) ([]snapshotPoint, error) {
 	query := `
 		SELECT s.captured_at, qv.utilization, qv.resets_at
 		FROM anthropic_quota_values qv
 		JOIN anthropic_snapshots s ON s.id = qv.snapshot_id
-		WHERE qv.quota_name = ? AND s.captured_at >= ? AND s.captured_at <= ?
-		ORDER BY s.captured_at ASC
+		WHERE qv.quota_name = ? AND s.account_id = ? AND s.captured_at >= ? AND s.captured_at <= ?
+		ORDER BY s.captured_at ASC, s.id ASC
 	`
-	rows, err := s.db.Query(query, quotaName, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+	rows, err := s.db.Query(query, quotaName, s.anthropicAccount(accountID), start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get snapshots: %w", err)
 	}

@@ -20,8 +20,10 @@ type AnthropicResetCycle struct {
 	TotalDelta      float64
 }
 
-// InsertAnthropicSnapshot inserts an Anthropic snapshot with its quota values.
+// InsertAnthropicSnapshot inserts an Anthropic snapshot with its quota values
+// under snapshot.AccountID (0 means the System default account).
 func (s *Store) InsertAnthropicSnapshot(snapshot *api.AnthropicSnapshot) (int64, error) {
+	accountID := s.anthropicAccount(snapshot.AccountID)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, fmt.Errorf("failed to begin transaction: %w", err)
@@ -29,10 +31,11 @@ func (s *Store) InsertAnthropicSnapshot(snapshot *api.AnthropicSnapshot) (int64,
 	defer tx.Rollback()
 
 	result, err := tx.Exec(
-		`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count) VALUES (?, ?, ?)`,
+		`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count, account_id) VALUES (?, ?, ?, ?)`,
 		snapshot.CapturedAt.Format(time.RFC3339Nano),
 		snapshot.RawJSON,
 		len(snapshot.Quotas),
+		accountID,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert anthropic snapshot: %w", err)
@@ -64,14 +67,22 @@ func (s *Store) InsertAnthropicSnapshot(snapshot *api.AnthropicSnapshot) (int64,
 	return snapshotID, nil
 }
 
-// QueryLatestAnthropic returns the most recent Anthropic snapshot with quotas.
+// QueryLatestAnthropic returns the System default account's most recent
+// snapshot with quotas.
 func (s *Store) QueryLatestAnthropic() (*api.AnthropicSnapshot, error) {
-	var snapshot api.AnthropicSnapshot
+	return s.QueryLatestAnthropicForAccount(s.anthropicDefaultAccountID)
+}
+
+// QueryLatestAnthropicForAccount returns an account's most recent snapshot.
+func (s *Store) QueryLatestAnthropicForAccount(accountID int64) (*api.AnthropicSnapshot, error) {
+	accountID = s.anthropicAccount(accountID)
+	snapshot := api.AnthropicSnapshot{AccountID: accountID}
 	var capturedAt string
 
 	err := s.db.QueryRow(
 		`SELECT id, captured_at, quota_count FROM anthropic_snapshots
-		ORDER BY captured_at DESC, id DESC LIMIT 1`,
+		WHERE account_id = ?
+		ORDER BY captured_at DESC, id DESC LIMIT 1`, accountID,
 	).Scan(&snapshot.ID, &capturedAt, new(int))
 
 	if err == sql.ErrNoRows {
@@ -113,17 +124,25 @@ func (s *Store) QueryLatestAnthropic() (*api.AnthropicSnapshot, error) {
 	return &snapshot, rows.Err()
 }
 
-// QueryAnthropicRange returns Anthropic snapshots within a time range with optional limit.
+// QueryAnthropicRange returns the System default account's snapshots within
+// a time range with optional limit.
 func (s *Store) QueryAnthropicRange(start, end time.Time, limit ...int) ([]*api.AnthropicSnapshot, error) {
+	return s.QueryAnthropicRangeForAccount(s.anthropicDefaultAccountID, start, end, limit...)
+}
+
+// QueryAnthropicRangeForAccount returns an account's snapshots within a time
+// range with optional limit.
+func (s *Store) QueryAnthropicRangeForAccount(accountID int64, start, end time.Time, limit ...int) ([]*api.AnthropicSnapshot, error) {
+	accountID = s.anthropicAccount(accountID)
 	query := `SELECT id, captured_at, quota_count FROM anthropic_snapshots
-		WHERE captured_at BETWEEN ? AND ? ORDER BY captured_at ASC, id ASC`
-	args := []interface{}{start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
+		WHERE account_id = ? AND captured_at BETWEEN ? AND ? ORDER BY captured_at ASC, id ASC`
+	args := []interface{}{accountID, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
 	if len(limit) > 0 && limit[0] > 0 {
 		query = `SELECT id, captured_at, quota_count
 			FROM (
 				SELECT id, captured_at, quota_count
 				FROM anthropic_snapshots
-				WHERE captured_at BETWEEN ? AND ?
+				WHERE account_id = ? AND captured_at BETWEEN ? AND ?
 				ORDER BY captured_at DESC, id DESC
 				LIMIT ?
 			) recent
@@ -135,7 +154,7 @@ func (s *Store) QueryAnthropicRange(start, end time.Time, limit ...int) ([]*api.
 	if err != nil {
 		return nil, fmt.Errorf("failed to query anthropic range: %w", err)
 	}
-	snapshots, err := scanAnthropicSnapshotRows(rows)
+	snapshots, err := scanAnthropicSnapshotRows(rows, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +169,20 @@ func (s *Store) QueryAnthropicRange(start, end time.Time, limit ...int) ([]*api.
 // Chart callers downsample anyway; sampling in SQL avoids loading every poll
 // of a 30-day range into memory.
 func (s *Store) QueryAnthropicRangeSampled(start, end time.Time) ([]*api.AnthropicSnapshot, error) {
+	return s.QueryAnthropicRangeSampledForAccount(s.anthropicDefaultAccountID, start, end)
+}
+
+// QueryAnthropicRangeSampledForAccount is QueryAnthropicRangeSampled for one account.
+func (s *Store) QueryAnthropicRangeSampledForAccount(accountID int64, start, end time.Time) ([]*api.AnthropicSnapshot, error) {
+	accountID = s.anthropicAccount(accountID)
 	rows, err := s.db.Query(
-		windowChartQuery("anthropic_snapshots", "id, captured_at, quota_count"),
-		start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
+		windowChartQueryWhere("anthropic_snapshots", "id, captured_at, quota_count", "account_id = ?"),
+		start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), accountID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query sampled anthropic range: %w", err)
 	}
-	snapshots, err := scanAnthropicSnapshotRows(rows)
+	snapshots, err := scanAnthropicSnapshotRows(rows, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,11 +192,11 @@ func (s *Store) QueryAnthropicRangeSampled(start, end time.Time) ([]*api.Anthrop
 	return snapshots, nil
 }
 
-func scanAnthropicSnapshotRows(rows *sql.Rows) ([]*api.AnthropicSnapshot, error) {
+func scanAnthropicSnapshotRows(rows *sql.Rows, accountID int64) ([]*api.AnthropicSnapshot, error) {
 	defer rows.Close()
 	var snapshots []*api.AnthropicSnapshot
 	for rows.Next() {
-		var snap api.AnthropicSnapshot
+		snap := api.AnthropicSnapshot{AccountID: accountID}
 		var capturedAt string
 		if err := rows.Scan(&snap.ID, &capturedAt, new(int)); err != nil {
 			return nil, fmt.Errorf("failed to scan anthropic snapshot: %w", err)
@@ -224,10 +249,15 @@ func (s *Store) attachAnthropicQuotas(snapshots []*api.AnthropicSnapshot) error 
 // QueryAnthropicRangeStats returns the poll count and the first and last
 // capture times in a range without loading any snapshot rows.
 func (s *Store) QueryAnthropicRangeStats(start, end time.Time) (count int, first, last time.Time, err error) {
+	return s.QueryAnthropicRangeStatsForAccount(s.anthropicDefaultAccountID, start, end)
+}
+
+// QueryAnthropicRangeStatsForAccount is QueryAnthropicRangeStats for one account.
+func (s *Store) QueryAnthropicRangeStatsForAccount(accountID int64, start, end time.Time) (count int, first, last time.Time, err error) {
 	var firstRaw, lastRaw sql.NullString
 	err = s.db.QueryRow(
-		`SELECT COUNT(*), MIN(captured_at), MAX(captured_at) FROM anthropic_snapshots WHERE captured_at BETWEEN ? AND ?`,
-		start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
+		`SELECT COUNT(*), MIN(captured_at), MAX(captured_at) FROM anthropic_snapshots WHERE account_id = ? AND captured_at BETWEEN ? AND ?`,
+		s.anthropicAccount(accountID), start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
 	).Scan(&count, &firstRaw, &lastRaw)
 	if err != nil {
 		return 0, time.Time{}, time.Time{}, fmt.Errorf("failed to query anthropic range stats: %w", err)
@@ -243,14 +273,19 @@ func (s *Store) QueryAnthropicRangeStats(start, end time.Time) (count int, first
 
 // CreateAnthropicCycle creates a new Anthropic reset cycle.
 func (s *Store) CreateAnthropicCycle(quotaName string, cycleStart time.Time, resetsAt *time.Time) (int64, error) {
+	return s.CreateAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName, cycleStart, resetsAt)
+}
+
+// CreateAnthropicCycleForAccount creates a reset cycle for one account.
+func (s *Store) CreateAnthropicCycleForAccount(accountID int64, quotaName string, cycleStart time.Time, resetsAt *time.Time) (int64, error) {
 	var resetsAtVal interface{}
 	if resetsAt != nil {
 		resetsAtVal = resetsAt.Format(time.RFC3339Nano)
 	}
 
 	result, err := s.db.Exec(
-		`INSERT INTO anthropic_reset_cycles (quota_name, cycle_start, resets_at) VALUES (?, ?, ?)`,
-		quotaName, cycleStart.Format(time.RFC3339Nano), resetsAtVal,
+		`INSERT INTO anthropic_reset_cycles (quota_name, cycle_start, resets_at, account_id) VALUES (?, ?, ?, ?)`,
+		quotaName, cycleStart.Format(time.RFC3339Nano), resetsAtVal, s.anthropicAccount(accountID),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create anthropic cycle: %w", err)
@@ -265,10 +300,15 @@ func (s *Store) CreateAnthropicCycle(quotaName string, cycleStart time.Time, res
 
 // CloseAnthropicCycle closes an Anthropic reset cycle with final stats.
 func (s *Store) CloseAnthropicCycle(quotaName string, cycleEnd time.Time, peak, delta float64) error {
+	return s.CloseAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName, cycleEnd, peak, delta)
+}
+
+// CloseAnthropicCycleForAccount closes one account's active cycle.
+func (s *Store) CloseAnthropicCycleForAccount(accountID int64, quotaName string, cycleEnd time.Time, peak, delta float64) error {
 	_, err := s.db.Exec(
 		`UPDATE anthropic_reset_cycles SET cycle_end = ?, peak_utilization = ?, total_delta = ?
-		WHERE quota_name = ? AND cycle_end IS NULL`,
-		cycleEnd.Format(time.RFC3339Nano), peak, delta, quotaName,
+		WHERE account_id = ? AND quota_name = ? AND cycle_end IS NULL`,
+		cycleEnd.Format(time.RFC3339Nano), peak, delta, s.anthropicAccount(accountID), quotaName,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to close anthropic cycle: %w", err)
@@ -278,10 +318,15 @@ func (s *Store) CloseAnthropicCycle(quotaName string, cycleEnd time.Time, peak, 
 
 // UpdateAnthropicCycle updates the peak and delta for an active Anthropic cycle.
 func (s *Store) UpdateAnthropicCycle(quotaName string, peak, delta float64) error {
+	return s.UpdateAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName, peak, delta)
+}
+
+// UpdateAnthropicCycleForAccount updates one account's active cycle.
+func (s *Store) UpdateAnthropicCycleForAccount(accountID int64, quotaName string, peak, delta float64) error {
 	_, err := s.db.Exec(
 		`UPDATE anthropic_reset_cycles SET peak_utilization = ?, total_delta = ?
-		WHERE quota_name = ? AND cycle_end IS NULL`,
-		peak, delta, quotaName,
+		WHERE account_id = ? AND quota_name = ? AND cycle_end IS NULL`,
+		peak, delta, s.anthropicAccount(accountID), quotaName,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update anthropic cycle: %w", err)
@@ -291,14 +336,19 @@ func (s *Store) UpdateAnthropicCycle(quotaName string, peak, delta float64) erro
 
 // QueryActiveAnthropicCycle returns the active cycle for an Anthropic quota.
 func (s *Store) QueryActiveAnthropicCycle(quotaName string) (*AnthropicResetCycle, error) {
+	return s.QueryActiveAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName)
+}
+
+// QueryActiveAnthropicCycleForAccount returns one account's active cycle.
+func (s *Store) QueryActiveAnthropicCycleForAccount(accountID int64, quotaName string) (*AnthropicResetCycle, error) {
 	var cycle AnthropicResetCycle
 	var cycleStart string
 	var cycleEnd, resetsAt sql.NullString
 
 	err := s.db.QueryRow(
 		`SELECT id, quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta
-		FROM anthropic_reset_cycles WHERE quota_name = ? AND cycle_end IS NULL`,
-		quotaName,
+		FROM anthropic_reset_cycles WHERE account_id = ? AND quota_name = ? AND cycle_end IS NULL`,
+		s.anthropicAccount(accountID), quotaName,
 	).Scan(
 		&cycle.ID, &cycle.QuotaName, &cycleStart, &cycleEnd, &resetsAt,
 		&cycle.PeakUtilization, &cycle.TotalDelta,
@@ -326,10 +376,15 @@ func (s *Store) QueryActiveAnthropicCycle(quotaName string) (*AnthropicResetCycl
 
 // QueryAnthropicCycleHistory returns completed cycles for an Anthropic quota with optional limit.
 func (s *Store) QueryAnthropicCycleHistory(quotaName string, limit ...int) ([]*AnthropicResetCycle, error) {
+	return s.QueryAnthropicCycleHistoryForAccount(s.anthropicDefaultAccountID, quotaName, limit...)
+}
+
+// QueryAnthropicCycleHistoryForAccount returns one account's completed cycles.
+func (s *Store) QueryAnthropicCycleHistoryForAccount(accountID int64, quotaName string, limit ...int) ([]*AnthropicResetCycle, error) {
 	query := `SELECT id, quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta
-		FROM anthropic_reset_cycles WHERE quota_name = ? AND cycle_end IS NOT NULL
+		FROM anthropic_reset_cycles WHERE account_id = ? AND quota_name = ? AND cycle_end IS NOT NULL
 		ORDER BY cycle_start DESC, id DESC`
-	args := []interface{}{quotaName}
+	args := []interface{}{s.anthropicAccount(accountID), quotaName}
 	if len(limit) > 0 && limit[0] > 0 {
 		query += ` LIMIT ?`
 		args = append(args, limit[0])
@@ -368,11 +423,16 @@ func (s *Store) QueryAnthropicCycleHistory(quotaName string, limit ...int) ([]*A
 
 // QueryAnthropicCyclesSince returns completed cycles for a quota since a given time.
 func (s *Store) QueryAnthropicCyclesSince(quotaName string, since time.Time) ([]*AnthropicResetCycle, error) {
+	return s.QueryAnthropicCyclesSinceForAccount(s.anthropicDefaultAccountID, quotaName, since)
+}
+
+// QueryAnthropicCyclesSinceForAccount is QueryAnthropicCyclesSince for one account.
+func (s *Store) QueryAnthropicCyclesSinceForAccount(accountID int64, quotaName string, since time.Time) ([]*AnthropicResetCycle, error) {
 	rows, err := s.db.Query(
 		`SELECT id, quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta
-		FROM anthropic_reset_cycles WHERE quota_name = ? AND cycle_end IS NOT NULL AND cycle_start >= ?
+		FROM anthropic_reset_cycles WHERE account_id = ? AND quota_name = ? AND cycle_end IS NOT NULL AND cycle_start >= ?
 		ORDER BY cycle_start DESC, id DESC`,
-		quotaName, since.UTC().Format(time.RFC3339Nano),
+		s.anthropicAccount(accountID), quotaName, since.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query anthropic cycles since: %w", err)
@@ -413,13 +473,18 @@ type UtilizationPoint struct {
 // QueryAnthropicUtilizationSeries returns per-quota utilization points since a given time.
 // This is lighter than QueryAnthropicRange as it avoids loading all quotas per snapshot.
 func (s *Store) QueryAnthropicUtilizationSeries(quotaName string, since time.Time) ([]UtilizationPoint, error) {
+	return s.QueryAnthropicUtilizationSeriesForAccount(s.anthropicDefaultAccountID, quotaName, since)
+}
+
+// QueryAnthropicUtilizationSeriesForAccount is QueryAnthropicUtilizationSeries for one account.
+func (s *Store) QueryAnthropicUtilizationSeriesForAccount(accountID int64, quotaName string, since time.Time) ([]UtilizationPoint, error) {
 	rows, err := s.db.Query(
 		`SELECT s.captured_at, qv.utilization
 		FROM anthropic_quota_values qv
 		JOIN anthropic_snapshots s ON s.id = qv.snapshot_id
-		WHERE qv.quota_name = ? AND s.captured_at >= ?
+		WHERE qv.quota_name = ? AND s.account_id = ? AND s.captured_at >= ?
 		ORDER BY s.captured_at ASC, s.id ASC`,
-		quotaName, since.UTC().Format(time.RFC3339Nano),
+		quotaName, s.anthropicAccount(accountID), since.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query utilization series: %w", err)
@@ -444,13 +509,19 @@ func (s *Store) QueryAnthropicUtilizationSeries(quotaName string, since time.Tim
 // with cross-quota snapshot data at the peak moment of each cycle.
 // Includes the currently active cycle (if any) at the top.
 func (s *Store) QueryAnthropicCycleOverview(groupBy string, limit int) ([]CycleOverviewRow, error) {
+	return s.QueryAnthropicCycleOverviewForAccount(s.anthropicDefaultAccountID, groupBy, limit)
+}
+
+// QueryAnthropicCycleOverviewForAccount is QueryAnthropicCycleOverview for one account.
+func (s *Store) QueryAnthropicCycleOverviewForAccount(accountID int64, groupBy string, limit int) ([]CycleOverviewRow, error) {
+	accountID = s.anthropicAccount(accountID)
 	if limit <= 0 {
 		limit = 50
 	}
 
 	// Get active cycle first (if any)
 	var cycles []*AnthropicResetCycle
-	activeCycle, err := s.QueryActiveAnthropicCycle(groupBy)
+	activeCycle, err := s.QueryActiveAnthropicCycleForAccount(accountID, groupBy)
 	if err != nil {
 		return nil, fmt.Errorf("store.QueryAnthropicCycleOverview: active: %w", err)
 	}
@@ -460,7 +531,7 @@ func (s *Store) QueryAnthropicCycleOverview(groupBy string, limit int) ([]CycleO
 	}
 
 	// Get completed cycles
-	completedCycles, err := s.QueryAnthropicCycleHistory(groupBy, limit)
+	completedCycles, err := s.QueryAnthropicCycleHistoryForAccount(accountID, groupBy, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store.QueryAnthropicCycleOverview: %w", err)
 	}
@@ -500,9 +571,9 @@ func (s *Store) QueryAnthropicCycleOverview(groupBy string, limit int) ([]CycleO
 		err := s.db.QueryRow(
 			`SELECT s.id, s.captured_at FROM anthropic_snapshots s
 			JOIN anthropic_quota_values qv ON qv.snapshot_id = s.id
-			WHERE qv.quota_name = ? AND s.captured_at >= ? AND s.captured_at < ?
+			WHERE qv.quota_name = ? AND s.account_id = ? AND s.captured_at >= ? AND s.captured_at < ?
 			ORDER BY qv.utilization DESC, s.captured_at ASC, s.id ASC LIMIT 1`,
-			groupBy,
+			groupBy, accountID,
 			c.CycleStart.Format(time.RFC3339Nano),
 			endBoundary.Format(time.RFC3339Nano),
 		).Scan(&snapshotID, &capturedAt)
@@ -524,9 +595,9 @@ func (s *Store) QueryAnthropicCycleOverview(groupBy string, limit int) ([]CycleO
 		var firstSnapshotID int64
 		err = s.db.QueryRow(
 			`SELECT id FROM anthropic_snapshots
-			WHERE captured_at >= ? AND captured_at < ?
+			WHERE account_id = ? AND captured_at >= ? AND captured_at < ?
 			ORDER BY captured_at ASC, id ASC LIMIT 1`,
-			c.CycleStart.Format(time.RFC3339Nano),
+			accountID, c.CycleStart.Format(time.RFC3339Nano),
 			endBoundary.Format(time.RFC3339Nano),
 		).Scan(&firstSnapshotID)
 		if err == nil {
@@ -586,8 +657,8 @@ const anthropicLatestPerQuotaLookback = 8 * 24 * time.Hour
 const anthropicStatuslineMarker = `"_source":"statusline"`
 
 // anthropicLatestPerQuotaSQL picks, for each quota name, its value in the
-// newest snapshot (by captured_at, then id) inside the recency window. Its one
-// parameter is the window start.
+// newest snapshot (by captured_at, then id) of one account inside the recency
+// window. ?1 is the window start, ?2 the account id.
 //
 // It runs on every dashboard refresh, so it must not sort the window:
 //   - names: a skip scan of idx_anthropic_quota_values_name_snapshot, one
@@ -622,7 +693,7 @@ const anthropicLatestPerQuotaSQL = `
 		latest(name, snapshot_id) AS MATERIALIZED (
 			SELECT names.name, (
 				SELECT s.id FROM anthropic_snapshots s
-				WHERE s.captured_at >= ?1
+				WHERE s.account_id = ?2 AND s.captured_at >= ?1
 					AND EXISTS (
 						SELECT 1 FROM anthropic_quota_values qv
 						WHERE qv.quota_name = names.name AND qv.snapshot_id = s.id
@@ -652,8 +723,15 @@ const anthropicLatestPerQuotaSQL = `
 // (captured_at, id) order makes the pick deterministic. See
 // anthropicLatestPerQuotaSQL for the query plan.
 func (s *Store) QueryAnthropicLatestPerQuota() ([]AnthropicLatestQuota, error) {
+	return s.QueryAnthropicLatestPerQuotaForAccount(s.anthropicDefaultAccountID)
+}
+
+// QueryAnthropicLatestPerQuotaForAccount scopes QueryAnthropicLatestPerQuota
+// to one account, so a quota only one plan has (Weekly Fable on Max) never
+// shows on another account.
+func (s *Store) QueryAnthropicLatestPerQuotaForAccount(accountID int64) ([]AnthropicLatestQuota, error) {
 	cutoff := time.Now().UTC().Add(-anthropicLatestPerQuotaLookback).Format(time.RFC3339Nano)
-	rows, err := s.db.Query(anthropicLatestPerQuotaSQL, cutoff)
+	rows, err := s.db.Query(anthropicLatestPerQuotaSQL, cutoff, s.anthropicAccount(accountID))
 	if err != nil {
 		return nil, fmt.Errorf("failed to query latest per-quota: %w", err)
 	}
@@ -705,11 +783,16 @@ func (s *Store) QueryAnthropicLatestPerQuota() ([]AnthropicLatestQuota, error) {
 // The scan walks back from the newest row until it finds a non-statusline one,
 // so callers should cache the result rather than asking on every poll.
 func (s *Store) LastAnthropicAPISnapshot() (time.Time, bool, error) {
+	return s.LastAnthropicAPISnapshotForAccount(s.anthropicDefaultAccountID)
+}
+
+// LastAnthropicAPISnapshotForAccount is LastAnthropicAPISnapshot for one account.
+func (s *Store) LastAnthropicAPISnapshotForAccount(accountID int64) (time.Time, bool, error) {
 	var capturedAt string
 	err := s.db.QueryRow(
 		`SELECT captured_at FROM anthropic_snapshots
-		 WHERE instr(raw_json, '` + anthropicStatuslineMarker + `') = 0
-		 ORDER BY id DESC LIMIT 1`,
+		 WHERE account_id = ? AND instr(raw_json, '`+anthropicStatuslineMarker+`') = 0
+		 ORDER BY id DESC LIMIT 1`, s.anthropicAccount(accountID),
 	).Scan(&capturedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
@@ -726,8 +809,14 @@ func (s *Store) LastAnthropicAPISnapshot() (time.Time, bool, error) {
 
 // QueryAllAnthropicQuotaNames returns all distinct quota names from Anthropic reset cycles.
 func (s *Store) QueryAllAnthropicQuotaNames() ([]string, error) {
+	return s.QueryAllAnthropicQuotaNamesForAccount(s.anthropicDefaultAccountID)
+}
+
+// QueryAllAnthropicQuotaNamesForAccount is QueryAllAnthropicQuotaNames for one account.
+func (s *Store) QueryAllAnthropicQuotaNamesForAccount(accountID int64) ([]string, error) {
 	rows, err := s.db.Query(
-		`SELECT DISTINCT quota_name FROM anthropic_reset_cycles ORDER BY quota_name`,
+		`SELECT DISTINCT quota_name FROM anthropic_reset_cycles WHERE account_id = ? ORDER BY quota_name`,
+		s.anthropicAccount(accountID),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query anthropic quota names: %w", err)

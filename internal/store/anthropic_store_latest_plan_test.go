@@ -21,7 +21,7 @@ func seedSyntheticAnthropic(t testing.TB, s *Store, days, quotas int) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	snapStmt, err := tx.Prepare(`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count) VALUES (?, ?, ?)`)
+	snapStmt, err := tx.Prepare(`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count, account_id) VALUES (?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func seedSyntheticAnthropic(t testing.TB, s *Store, days, quotas int) {
 		if i%10 == 0 {
 			raw = `{"five_hour":{"utilization":12}}`
 		}
-		res, err := snapStmt.Exec(at, raw, len(names))
+		res, err := snapStmt.Exec(at, raw, len(names), s.AnthropicDefaultAccountID())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ var baseTableScan = regexp.MustCompile(`^SCAN (s|qv|anthropic_snapshots|anthropi
 func explainAnthropicLatestPerQuota(t *testing.T, s *Store) []string {
 	t.Helper()
 	cutoff := time.Now().UTC().Add(-anthropicLatestPerQuotaLookback).Format(time.RFC3339Nano)
-	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+anthropicLatestPerQuotaSQL, cutoff)
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+anthropicLatestPerQuotaSQL, cutoff, s.AnthropicDefaultAccountID())
 	if err != nil {
 		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
 	}

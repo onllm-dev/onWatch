@@ -735,8 +735,8 @@ func TestAnthropicStore_FiltersUnknownQuotaKeys(t *testing.T) {
 	// whitelists names via api.ActiveQuotaNames - the point of this test is
 	// to verify read-path behavior on legacy rows.
 	snapshotRes, err := s.db.Exec(
-		`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count) VALUES (?, ?, ?)`,
-		now.Format(time.RFC3339Nano), `{}`, 2,
+		`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count, account_id) VALUES (?, ?, ?, ?)`,
+		now.Format(time.RFC3339Nano), `{}`, 2, s.AnthropicDefaultAccountID(),
 	)
 	if err != nil {
 		t.Fatalf("insert snapshot: %v", err)
@@ -758,8 +758,8 @@ func TestAnthropicStore_FiltersUnknownQuotaKeys(t *testing.T) {
 	}
 	// Also insert a reset cycle for the unknown key.
 	if _, err := s.db.Exec(
-		`INSERT INTO anthropic_reset_cycles (quota_name, cycle_start) VALUES (?, ?)`,
-		"seven_day_omelette", now.Format(time.RFC3339Nano),
+		`INSERT INTO anthropic_reset_cycles (quota_name, cycle_start, account_id) VALUES (?, ?, ?)`,
+		"seven_day_omelette", now.Format(time.RFC3339Nano), s.AnthropicDefaultAccountID(),
 	); err != nil {
 		t.Fatalf("insert cycle: %v", err)
 	}
