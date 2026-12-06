@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -674,9 +673,9 @@ func TestWriteAnthropicCredentials_Success(t *testing.T) {
 }
 
 func TestWriteAnthropicCredentials_NoFile(t *testing.T) {
-	// No credentials file exists - on macOS/Linux this is OK because
-	// Keychain/keyring is the primary store. File write is skipped.
-	// On Windows the file is the only store, so see assertMissingCredentialsFileResult.
+	// Tests run with the real Keychain/keyring disabled (test mode), so a
+	// missing credentials file leaves the rotated tokens persisted nowhere.
+	// That must surface as an error; see assertMissingCredentialsFileResult.
 	home := t.TempDir()
 	testhome.SetTestHome(t, home)
 
@@ -686,20 +685,16 @@ func TestWriteAnthropicCredentials_NoFile(t *testing.T) {
 }
 
 // assertMissingCredentialsFileResult checks WriteAnthropicCredentials when
-// ~/.claude/.credentials.json does not exist. On macOS/Linux the keychain or
-// keyring is the primary store, so a missing file is skipped silently. On
-// Windows the file is the only store Claude Code reads: a missing file means
-// the rotated refresh token could not be persisted, which must surface as an
-// error (the Anthropic agent logs it and guards against re-reading the stale
-// token). In both cases no file may be created from scratch.
+// ~/.claude/.credentials.json does not exist and no Keychain/keyring write
+// happened (test mode skips it, and on Windows the file is the only store).
+// The rotated refresh token is then persisted nowhere, so the call must report
+// an error: the Anthropic agent logs it and keeps the in-memory token instead
+// of re-reading the stale, already-consumed one. No file may be created from
+// scratch.
 func assertMissingCredentialsFileResult(t *testing.T, home string, err error) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		if !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("err = %v, want a not-exist error on Windows", err)
-		}
-	} else if err != nil {
-		t.Errorf("unexpected error: %v", err)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("err = %v, want a not-exist error when no store persisted the tokens", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(home, ".claude", ".credentials.json")); !os.IsNotExist(statErr) {
 		t.Errorf("credentials file must not be created, stat err = %v", statErr)
@@ -2442,15 +2437,12 @@ func TestDetectCodexToken_WithAccessToken_ReturnsToken(t *testing.T) {
 
 func TestWriteAnthropicCredentials_FileNotFound(t *testing.T) {
 	// getCredentialsFilePath uses HOME. Set it to a temp dir that exists but
-	// has no .claude/.credentials.json. On macOS/Linux, this is OK because
-	// Keychain/keyring is the primary store - file write is skipped silently.
+	// has no .claude/.credentials.json. With the Keychain/keyring skipped in
+	// test mode, no store persists the tokens, so the call must report it.
 	dir := t.TempDir()
 	testhome.SetTestHome(t, dir)
 
 	err := WriteAnthropicCredentials("access_token", "refresh_token", 3600)
-	// File not existing is OK (Keychain/keyring is primary on macOS/Linux).
-	// writeCredentialsToFile returns nil when file doesn't exist. On Windows
-	// the file is the only store, so the write must report not-exist.
 	assertMissingCredentialsFileResult(t, dir, err)
 }
 

@@ -33,6 +33,12 @@ const rateLimitBaseBackoff = 5 * time.Minute
 // rateLimitMaxBackoff is the maximum backoff duration for OAuth 429 errors.
 const rateLimitMaxBackoff = 6 * time.Hour
 
+// unsavedRefreshBackoff is how long the agent waits after a successful OAuth
+// refresh whose new token pair could not be persisted before it may refresh
+// again. Refreshing again immediately would rotate another one-time token that
+// also cannot be saved, so the in-memory access token is reused instead.
+const unsavedRefreshBackoff = 5 * time.Minute
+
 // tokenRefreshThreshold is how soon before expiry we proactively refresh the token.
 // Kept wide (compare: Codex uses 6h) so the refresh is not racing a narrow window
 // that a single skipped poll - or a short-lived Claude Code session - can close.
@@ -75,6 +81,12 @@ type AnthropicAgent struct {
 	// credential re-read must not downgrade back to it. Empty when the stored
 	// credentials are known good.
 	supersededToken string
+
+	// pendingRefreshToken is the refresh token from a successful OAuth refresh
+	// whose new pair could not be persisted. The stored refresh token is the
+	// already-consumed predecessor and is rejected as invalid_grant, so a later
+	// refresh must use this in-memory token instead.
+	pendingRefreshToken string
 
 	// OAuth rate limit backoff (429 from the OAuth refresh endpoint)
 	rateLimitFailCount int       // consecutive OAuth 429 failures
@@ -448,6 +460,20 @@ func (a *AnthropicAgent) storedTokenIsNewer(creds *api.AnthropicCredentials) boo
 		creds.AccessToken != a.lastToken && creds.AccessToken != a.supersededToken
 }
 
+// refreshTokenFor returns the refresh token to send to the OAuth endpoint. A
+// token minted by an unsaved refresh takes precedence over the stored one: the
+// stored token is its already-consumed predecessor, and reusing it returns
+// invalid_grant, which pauses polling and can log Claude Code out.
+func (a *AnthropicAgent) refreshTokenFor(creds *api.AnthropicCredentials) string {
+	if a.pendingRefreshToken != "" {
+		return a.pendingRefreshToken
+	}
+	if creds == nil {
+		return ""
+	}
+	return creds.RefreshToken
+}
+
 // applyRefreshedTokens persists a rotated OAuth token pair and installs the new
 // access token on the client.
 //
@@ -457,12 +483,21 @@ func (a *AnthropicAgent) storedTokenIsNewer(creds *api.AnthropicCredentials) boo
 // recorded so the pre-poll credential re-read does not immediately downgrade
 // back to it - that downgrade would leave the agent polling with a dead token
 // and a dead refresh token, an unrecoverable state (issue #111).
+//
+// The new refresh token is kept in memory too (pendingRefreshToken), because
+// the stored one is now the consumed predecessor. The agent then backs off:
+// minting another one-time token while this pair is unsaved only risks losing
+// more of them.
 func (a *AnthropicAgent) applyRefreshedTokens(newTokens *api.OAuthTokenResponse, supersededToken string) {
 	if err := api.WriteAnthropicCredentials(newTokens.AccessToken, newTokens.RefreshToken, newTokens.ExpiresIn); err != nil {
 		a.logger.Error("Failed to save refreshed credentials", "error", err)
 		a.supersededToken = supersededToken
+		a.pendingRefreshToken = newTokens.RefreshToken
+		a.rateLimitPaused = true
+		a.rateLimitResumeAt = time.Now().Add(unsavedRefreshBackoff)
 	} else {
 		a.supersededToken = ""
+		a.pendingRefreshToken = ""
 	}
 	a.client.SetToken(newTokens.AccessToken)
 	a.lastToken = newTokens.AccessToken
@@ -530,13 +565,14 @@ func (a *AnthropicAgent) tryOAuthRecovery(ctx context.Context, source string) bo
 	}
 
 	creds := a.credsRefresh()
-	if creds == nil || creds.RefreshToken == "" {
+	refreshToken := a.refreshTokenFor(creds)
+	if creds == nil || refreshToken == "" {
 		a.logger.Warn("Auth-failure OAuth refresh unavailable - no refresh token", "source", source)
 		return false
 	}
 
 	a.logger.Info("Attempting OAuth refresh to recover from auth failures", "source", source)
-	newTokens, err := api.RefreshAnthropicToken(ctx, creds.RefreshToken)
+	newTokens, err := api.RefreshAnthropicToken(ctx, refreshToken)
 	if err != nil {
 		a.noteOAuthRefreshFailure(err, source)
 		return false
@@ -620,7 +656,7 @@ func (a *AnthropicAgent) proactiveRefresh(ctx context.Context, creds *api.Anthro
 	a.logger.Info("Token expiring soon, attempting proactive OAuth refresh",
 		"expires_in", creds.ExpiresIn.Round(time.Second))
 
-	newTokens, err := api.RefreshAnthropicToken(ctx, creds.RefreshToken)
+	newTokens, err := api.RefreshAnthropicToken(ctx, a.refreshTokenFor(creds))
 	if err != nil {
 		if errors.Is(err, api.ErrOAuthRateLimited) {
 			a.rateLimitFailCount++
@@ -761,7 +797,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 	if a.credsRefresh != nil && !a.authPaused {
 		if creds := a.credsRefresh(); creds != nil {
 			// Check if token is expiring soon or already expired
-			if creds.IsExpiringSoon(tokenRefreshThreshold) && creds.RefreshToken != "" {
+			if creds.IsExpiringSoon(tokenRefreshThreshold) && a.refreshTokenFor(creds) != "" {
 				a.proactiveRefresh(ctx, creds)
 			}
 		}
@@ -780,6 +816,11 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 		if newToken != "" && newToken != a.lastToken {
 			a.client.SetToken(newToken)
 			a.lastToken = newToken
+			// A genuinely different stored token means Claude Code or another
+			// writer rotated the credentials. Any unsaved refresh state is now
+			// obsolete, so stop preferring the in-memory refresh token.
+			a.supersededToken = ""
+			a.pendingRefreshToken = ""
 			a.logger.Info("Anthropic token refreshed from credentials")
 
 			// If we were paused due to auth failures and credentials changed, resume
@@ -848,7 +889,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 				// creds is read from storage now, never from memory: Claude
 				// Code (for example the auto-starter's `claude -p` turn) may
 				// have rotated the tokens since this poll began.
-				if creds := a.credsRefresh(); creds != nil && creds.RefreshToken != "" {
+				if creds := a.credsRefresh(); creds != nil && a.refreshTokenFor(creds) != "" {
 					if a.storedTokenIsNewer(creds) {
 						// Storage already holds a newer access token, which has
 						// its own fresh rate-limit window. Use it rather than
@@ -877,7 +918,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 						a.logger.Debug("Claude Code running, skipping 429 bypass refresh")
 						return
 					}
-					newTokens, refreshErr := api.RefreshAnthropicToken(ctx, creds.RefreshToken)
+					newTokens, refreshErr := api.RefreshAnthropicToken(ctx, a.refreshTokenFor(creds))
 					if refreshErr != nil {
 						// Classify the OAuth refresh failure
 						if errors.Is(refreshErr, api.ErrOAuthRateLimited) {

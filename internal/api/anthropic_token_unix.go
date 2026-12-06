@@ -16,6 +16,18 @@ import (
 	"time"
 )
 
+// credentialCommand runs a credential-store helper binary. It is a package
+// variable so tests can replace it and never execute the real `security` or
+// `secret-tool` binary, which would touch the developer's real Keychain or
+// keyring. An empty stdin leaves the child with no input, like exec.Command.
+var credentialCommand = func(name, stdin string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	return cmd.Output()
+}
+
 // getCredentialsFilePath returns the path to the Claude credentials file.
 // It returns "" in test mode when the path would be the real account's file.
 func getCredentialsFilePath() string {
@@ -46,10 +58,10 @@ func detectAnthropicTokenPlatform(logger *slog.Logger) string {
 
 	// macOS: try Keychain (skip in test mode to avoid reading real credentials)
 	if !testMode && runtime.GOOS == "darwin" && username != "" {
-		out, err := exec.Command("security", "find-generic-password",
+		out, err := credentialCommand("security", "", "find-generic-password",
 			"-s", "Claude Code-credentials",
 			"-a", username,
-			"-w").Output()
+			"-w")
 		if err == nil {
 			token, err := parseClaudeCredentials(out)
 			if err == nil && token != "" {
@@ -61,9 +73,9 @@ func detectAnthropicTokenPlatform(logger *slog.Logger) string {
 
 	// Linux: try secret-tool (GNOME Keyring) (skip in test mode)
 	if !testMode && runtime.GOOS == "linux" && username != "" {
-		out, err := exec.Command("secret-tool", "lookup",
+		out, err := credentialCommand("secret-tool", "", "lookup",
 			"service", "Claude Code-credentials",
-			"account", username).Output()
+			"account", username)
 		if err == nil {
 			token, err := parseClaudeCredentials(out)
 			if err == nil && token != "" {
@@ -122,10 +134,10 @@ func detectAnthropicCredentialsPlatform(logger *slog.Logger) *AnthropicCredentia
 
 	// macOS: try Keychain first (skip in test mode)
 	if !testMode && runtime.GOOS == "darwin" && username != "" {
-		out, err := exec.Command("security", "find-generic-password",
+		out, err := credentialCommand("security", "", "find-generic-password",
 			"-s", "Claude Code-credentials",
 			"-a", username,
-			"-w").Output()
+			"-w")
 		if err == nil {
 			creds, err := parseFullClaudeCredentials(out)
 			if err == nil && creds != nil {
@@ -140,9 +152,9 @@ func detectAnthropicCredentialsPlatform(logger *slog.Logger) *AnthropicCredentia
 
 	// Linux: try keyring first (skip in test mode)
 	if !testMode && runtime.GOOS == "linux" && username != "" {
-		out, err := exec.Command("secret-tool", "lookup",
+		out, err := credentialCommand("secret-tool", "", "lookup",
 			"service", "Claude Code-credentials",
-			"account", username).Output()
+			"account", username)
 		if err == nil {
 			creds, err := parseFullClaudeCredentials(out)
 			if err == nil && creds != nil {
@@ -206,26 +218,44 @@ func detectAnthropicCredentialsPlatform(logger *slog.Logger) *AnthropicCredentia
 //
 // Related: https://github.com/onllm-dev/onWatch/issues/16
 func WriteAnthropicCredentials(accessToken, refreshToken string, expiresIn int) error {
+	// primaryOK records whether the Keychain/keyring, the store Claude Code
+	// reads on macOS and Linux, accepted the new tokens. The file is only a
+	// backup there.
+	primaryOK := false
 	if !testMode {
 		// On macOS, update Keychain first (primary credential store)
 		if runtime.GOOS == "darwin" {
 			if err := writeCredentialsToKeychain(accessToken, refreshToken, expiresIn); err != nil {
-				// Log but continue - file write may still succeed
-				slog.Debug("Failed to update macOS Keychain", "error", err)
+				// Do not log token values: the error only names the failed command.
+				slog.Warn("Failed to update macOS Keychain", "error", err)
+			} else {
+				primaryOK = true
 			}
 		}
 
 		// On Linux, update GNOME Keyring first (primary credential store)
 		if runtime.GOOS == "linux" {
 			if err := writeCredentialsToLinuxKeyring(accessToken, refreshToken, expiresIn); err != nil {
-				// Log but continue - file write may still succeed
-				slog.Debug("Failed to update Linux keyring", "error", err)
+				slog.Warn("Failed to update Linux keyring", "error", err)
+			} else {
+				primaryOK = true
 			}
 		}
 	}
 
-	// Also write to file for redundancy and cross-platform compatibility
-	return writeCredentialsToFile(accessToken, refreshToken, expiresIn)
+	// Also write to file for redundancy and cross-platform compatibility.
+	fileErr := writeCredentialsToFile(accessToken, refreshToken, expiresIn)
+	if primaryOK {
+		if fileErr != nil {
+			// The primary store holds the tokens; the backup is best effort.
+			slog.Warn("Failed to update credentials file backup", "error", fileErr)
+		}
+		return nil
+	}
+	// No primary store was written (unsupported platform, test mode, or a
+	// Keychain/keyring failure): the file is the only remaining chance to
+	// persist the rotated one-time refresh token, so surface its error.
+	return fileErr
 }
 
 // writeCredentialsToLinuxKeyring updates the Linux GNOME Keyring with new OAuth tokens.
@@ -247,9 +277,9 @@ func writeCredentialsToLinuxKeyring(accessToken, refreshToken string, expiresIn 
 	}
 
 	// Read existing keyring entry to preserve other fields
-	out, err := exec.Command("secret-tool", "lookup",
+	out, err := credentialCommand("secret-tool", "", "lookup",
 		"service", "Claude Code-credentials",
-		"account", username).Output()
+		"account", username)
 	if err != nil {
 		return fmt.Errorf("read keyring: %w", err)
 	}
@@ -278,12 +308,10 @@ func writeCredentialsToLinuxKeyring(accessToken, refreshToken string, expiresIn 
 
 	// Store in keyring using secret-tool
 	// secret-tool store reads from stdin
-	cmd := exec.Command("secret-tool", "store",
+	if _, err := credentialCommand("secret-tool", string(newData), "store",
 		"--label", "Claude Code-credentials",
 		"service", "Claude Code-credentials",
-		"account", username)
-	cmd.Stdin = strings.NewReader(string(newData))
-	if err := cmd.Run(); err != nil {
+		"account", username); err != nil {
 		return fmt.Errorf("write keyring: %w", err)
 	}
 
@@ -303,10 +331,10 @@ func writeCredentialsToKeychain(accessToken, refreshToken string, expiresIn int)
 	}
 
 	// Read existing Keychain entry to preserve other fields
-	out, err := exec.Command("security", "find-generic-password",
+	out, err := credentialCommand("security", "", "find-generic-password",
 		"-s", "Claude Code-credentials",
 		"-a", username,
-		"-w").Output()
+		"-w")
 	if err != nil {
 		return fmt.Errorf("read Keychain: %w", err)
 	}
@@ -333,18 +361,15 @@ func writeCredentialsToKeychain(accessToken, refreshToken string, expiresIn int)
 		return fmt.Errorf("marshal JSON: %w", err)
 	}
 
-	// Delete old entry (ignore error if not exists)
-	exec.Command("security", "delete-generic-password",
-		"-s", "Claude Code-credentials",
-		"-a", username).Run()
-
-	// Add new entry
-	cmd := exec.Command("security", "add-generic-password",
+	// -U updates the existing item in place. Do not delete first: a delete
+	// opens a window where the item is gone, and if the add then fails the
+	// freshly rotated one-time refresh token is lost, logging Claude Code out.
+	_, err = credentialCommand("security", "", "add-generic-password",
 		"-s", "Claude Code-credentials",
 		"-a", username,
 		"-w", string(newData),
 		"-U")
-	if err := cmd.Run(); err != nil {
+	if err != nil {
 		return fmt.Errorf("write Keychain: %w", err)
 	}
 
@@ -361,11 +386,9 @@ func writeCredentialsToFile(accessToken, refreshToken string, expiresIn int) err
 	// Read existing credentials to preserve other fields
 	data, err := os.ReadFile(credPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			// File doesn't exist - this is OK on macOS where Keychain is primary.
-			// Skip file write silently; Keychain update already succeeded.
-			return nil
-		}
+		// A missing file is reported, not swallowed: WriteAnthropicCredentials
+		// needs to know that this store did not persist the rotated tokens, so
+		// it can report failure when the Keychain/keyring did not either.
 		return err
 	}
 

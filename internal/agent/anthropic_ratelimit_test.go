@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
 	"github.com/onllm-dev/onwatch/v2/internal/store"
+	"github.com/onllm-dev/onwatch/v2/internal/testutil/testhome"
 	"github.com/onllm-dev/onwatch/v2/internal/tracker"
 )
 
@@ -103,9 +106,22 @@ func TestAnthropicAgent_RateLimitBackoff_OAuthEndpoint429(t *testing.T) {
 	}
 }
 
-// TestAnthropicAgent_RateLimitBackoff_ResetsOnSuccess verifies that a successful
-// OAuth refresh resets the backoff state.
+// TestAnthropicAgent_RateLimitBackoff_ResetsOnSuccess verifies that a successful,
+// persisted OAuth refresh resets the backoff state.
 func TestAnthropicAgent_RateLimitBackoff_ResetsOnSuccess(t *testing.T) {
+	// Give the refresh a saveable store: an unpersisted refresh deliberately
+	// re-enters backoff, which is covered by
+	// TestAnthropicAgent_UnsavedRefreshNeverReusesStoredRefreshToken.
+	home := t.TempDir()
+	testhome.SetTestHome(t, home)
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatalf("mkdir .claude: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"),
+		[]byte(`{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-refresh","expiresAt":1}}`), 0o600); err != nil {
+		t.Fatalf("write credentials: %v", err)
+	}
+
 	var apiCallCount atomic.Int32
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := apiCallCount.Add(1)
