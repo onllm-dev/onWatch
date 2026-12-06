@@ -4,66 +4,46 @@ package api
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"errors"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/onllm-dev/onwatch/v2/internal/testutil/testhome"
 )
 
-func prependPathDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	oldPath := os.Getenv("PATH")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+oldPath)
-	return dir
-}
-
-func writeExecutableScript(t *testing.T, dir, name, body string) {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	script := "#!/bin/sh\nset -eu\n" + body + "\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatalf("write %s script: %v", name, err)
-	}
-}
+// The credential-store helper tests below run through fakeCredentialCommand
+// (anthropic_token_hardening_test.go): no real or scripted `security` or
+// `secret-tool` binary is ever executed, so they cannot reach the developer's
+// Keychain or keyring even if PATH or test mode were wrong.
 
 func TestWriteCredentialsToLinuxKeyring_Success(t *testing.T) {
-	binDir := prependPathDir(t)
-	capturePath := filepath.Join(t.TempDir(), "secret-store.json")
-	t.Setenv("SECRET_LOOKUP_OUTPUT", `{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-refresh","expiresAt":1},"subscriptionType":"pro"}`)
-	t.Setenv("SECRET_STORE_CAPTURE", capturePath)
-
-	writeExecutableScript(t, binDir, "secret-tool", `
-cmd="$1"
-shift
-case "$cmd" in
-  lookup)
-    printf '%s' "${SECRET_LOOKUP_OUTPUT}"
-    ;;
-  store)
-    cat > "${SECRET_STORE_CAPTURE}"
-    ;;
-  *)
-    exit 2
-    ;;
-esac`)
+	var stored string
+	fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+		if name != "secret-tool" {
+			t.Fatalf("unexpected command %q", name)
+		}
+		switch args[0] {
+		case "lookup":
+			return []byte(`{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-refresh","expiresAt":1},"subscriptionType":"pro"}`), nil
+		case "store":
+			stored = stdin
+			return nil, nil
+		}
+		t.Fatalf("unexpected secret-tool subcommand %q", args[0])
+		return nil, nil
+	})
 
 	if err := writeCredentialsToLinuxKeyring("new-access", "new-refresh", 1800); err != nil {
 		t.Fatalf("writeCredentialsToLinuxKeyring() error = %v", err)
 	}
 
-	data, err := os.ReadFile(capturePath)
-	if err != nil {
-		t.Fatalf("read secret-tool capture: %v", err)
-	}
-
 	var raw map[string]any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatalf("unmarshal capture: %v", err)
+	if err := json.Unmarshal([]byte(stored), &raw); err != nil {
+		t.Fatalf("unmarshal stored keyring payload: %v", err)
 	}
-
 	oauth, ok := raw["claudeAiOauth"].(map[string]any)
 	if !ok {
 		t.Fatalf("missing OAuth section: %+v", raw)
@@ -81,22 +61,26 @@ esac`)
 
 func TestWriteCredentialsToLinuxKeyring_ErrorPaths(t *testing.T) {
 	t.Run("secret-tool missing", func(t *testing.T) {
-		t.Setenv("PATH", t.TempDir())
+		fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+			return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
+		})
 		err := writeCredentialsToLinuxKeyring("a", "b", 60)
-		if err == nil || !strings.Contains(err.Error(), "secret-tool not found") {
-			t.Fatalf("error = %v, want secret-tool not found", err)
+		if !errors.Is(err, exec.ErrNotFound) {
+			t.Fatalf("error = %v, want exec.ErrNotFound", err)
+		}
+		if errors.Is(err, errCredentialStoreStale) {
+			t.Fatalf("a missing keyring holds no stale tokens: %v", err)
 		}
 	})
 
 	t.Run("lookup error", func(t *testing.T) {
-		binDir := prependPathDir(t)
-		writeExecutableScript(t, binDir, "secret-tool", `
-cmd="$1"
-shift
-if [ "$cmd" = "lookup" ]; then
-  exit 1
-fi
-cat >/dev/null`)
+		fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+			if args[0] == "lookup" {
+				return nil, errors.New("exit status 1")
+			}
+			t.Fatalf("must not store after a failed lookup: %v", args)
+			return nil, nil
+		})
 		err := writeCredentialsToLinuxKeyring("a", "b", 60)
 		if err == nil || !strings.Contains(err.Error(), "read keyring") {
 			t.Fatalf("error = %v, want read keyring", err)
@@ -104,70 +88,63 @@ cat >/dev/null`)
 	})
 
 	t.Run("invalid keyring JSON", func(t *testing.T) {
-		binDir := prependPathDir(t)
-		t.Setenv("SECRET_LOOKUP_OUTPUT", "not-json")
-		writeExecutableScript(t, binDir, "secret-tool", `
-cmd="$1"
-shift
-if [ "$cmd" = "lookup" ]; then
-  printf '%s' "${SECRET_LOOKUP_OUTPUT}"
-  exit 0
-fi
-cat >/dev/null`)
+		fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+			if args[0] == "lookup" {
+				return []byte("not-json"), nil
+			}
+			t.Fatalf("must not store after a parse failure: %v", args)
+			return nil, nil
+		})
 		err := writeCredentialsToLinuxKeyring("a", "b", 60)
 		if err == nil || !strings.Contains(err.Error(), "parse keyring JSON") {
 			t.Fatalf("error = %v, want parse keyring JSON", err)
+		}
+	})
+
+	t.Run("store failure after a successful read", func(t *testing.T) {
+		fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+			if args[0] == "lookup" {
+				return []byte(`{"claudeAiOauth":{"accessToken":"old"}}`), nil
+			}
+			return nil, errors.New("exit status 1")
+		})
+		err := writeCredentialsToLinuxKeyring("a", "b", 60)
+		if err == nil || !strings.Contains(err.Error(), "write keyring") {
+			t.Fatalf("error = %v, want write keyring", err)
+		}
+		if !errors.Is(err, errCredentialStoreStale) {
+			t.Fatalf("a failed store leaves the old pair in the keyring: %v", err)
 		}
 	})
 }
 
 func TestWriteCredentialsToKeychain_SuccessAndErrors(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
-		binDir := prependPathDir(t)
-		capturePath := filepath.Join(t.TempDir(), "security-add.json")
-		t.Setenv("SECURITY_FIND_OUTPUT", `{"other":"keep"}`)
-		t.Setenv("SECURITY_ADD_CAPTURE", capturePath)
-
-		writeExecutableScript(t, binDir, "security", `
-cmd="$1"
-shift
-case "$cmd" in
-  find-generic-password)
-    printf '%s' "${SECURITY_FIND_OUTPUT}"
-    ;;
-  delete-generic-password)
-    exit 0
-    ;;
-  add-generic-password)
-    value=""
-    while [ "$#" -gt 0 ]; do
-      if [ "$1" = "-w" ]; then
-        value="$2"
-        shift 2
-        continue
-      fi
-      shift
-    done
-    printf '%s' "$value" > "${SECURITY_ADD_CAPTURE}"
-    ;;
-  *)
-    exit 2
-    ;;
-esac`)
+		var added string
+		fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+			switch args[0] {
+			case "find-generic-password":
+				return []byte(`{"other":"keep"}`), nil
+			case "add-generic-password":
+				for i := 0; i+1 < len(args); i++ {
+					if args[i] == "-w" {
+						added = args[i+1]
+					}
+				}
+				return nil, nil
+			}
+			t.Fatalf("unexpected security subcommand %q", args[0])
+			return nil, nil
+		})
 
 		if err := writeCredentialsToKeychain("new-access", "new-refresh", 1200); err != nil {
 			t.Fatalf("writeCredentialsToKeychain() error = %v", err)
 		}
 
-		data, err := os.ReadFile(capturePath)
-		if err != nil {
-			t.Fatalf("read security capture: %v", err)
-		}
 		var raw map[string]any
-		if err := json.Unmarshal(data, &raw); err != nil {
-			t.Fatalf("unmarshal security capture: %v", err)
+		if err := json.Unmarshal([]byte(added), &raw); err != nil {
+			t.Fatalf("unmarshal keychain payload: %v", err)
 		}
-
 		oauth, ok := raw["claudeAiOauth"].(map[string]any)
 		if !ok {
 			t.Fatalf("missing OAuth section in keychain payload: %+v", raw)
@@ -184,17 +161,19 @@ esac`)
 	})
 
 	t.Run("read failure", func(t *testing.T) {
-		binDir := prependPathDir(t)
-		writeExecutableScript(t, binDir, "security", `
-cmd="$1"
-shift
-if [ "$cmd" = "find-generic-password" ]; then
-  exit 1
-fi
-exit 0`)
+		fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+			if args[0] == "find-generic-password" {
+				return nil, errors.New("exit status 44")
+			}
+			t.Fatalf("must not add after a failed read: %v", args)
+			return nil, nil
+		})
 		err := writeCredentialsToKeychain("a", "b", 60)
 		if err == nil || !strings.Contains(err.Error(), "read Keychain") {
 			t.Fatalf("error = %v, want read Keychain", err)
+		}
+		if errors.Is(err, errCredentialStoreStale) {
+			t.Fatalf("an unreadable Keychain item is not one readers prefer: %v", err)
 		}
 	})
 }
@@ -204,93 +183,30 @@ func TestDarwinAnthropicKeychainPaths(t *testing.T) {
 		t.Skip("darwin-specific keychain detection behavior")
 	}
 
-	// This test uses mock binaries (SECURITY_FIND_OUTPUT env var) to simulate
-	// keychain reads/writes. Safe to disable test mode since the real `security`
-	// binary is replaced with our mock via PATH prepend.
+	// The fake runner is installed before test mode is lifted, so no real
+	// `security` binary can run while the Keychain code paths are enabled.
+	fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+		if name != "security" || args[0] != "find-generic-password" {
+			t.Fatalf("unexpected credential command %s %v", name, args)
+		}
+		return []byte(`{"claudeAiOauth":{"accessToken":"keychain-token","refreshToken":"keychain-refresh","expiresAt":4102444800000}}`), nil
+	})
+	testhome.SetTestHome(t, t.TempDir())
 	SetTestMode(false)
 	t.Cleanup(func() { SetTestMode(true) })
 
-	binDir := prependPathDir(t)
-	capturePath := filepath.Join(t.TempDir(), "security-add.json")
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SECURITY_ADD_CAPTURE", capturePath)
+	token := detectAnthropicTokenPlatform(nil)
+	if token != "keychain-token" {
+		t.Fatalf("detectAnthropicTokenPlatform() = %q, want keychain-token", token)
+	}
 
-	writeAnthropicCredentialsFile(t, home, `{"claudeAiOauth":{"accessToken":"file-old","refreshToken":"file-refresh","expiresAt":1}}`)
-
-	t.Run("detect token and credentials from keychain", func(t *testing.T) {
-		t.Setenv("SECURITY_FIND_OUTPUT", `{"claudeAiOauth":{"accessToken":"keychain-token","refreshToken":"keychain-refresh","expiresAt":4102444800000}}`)
-		writeExecutableScript(t, binDir, "security", `
-cmd="$1"
-shift
-case "$cmd" in
-  find-generic-password)
-    printf '%s' "${SECURITY_FIND_OUTPUT}"
-    ;;
-  delete-generic-password)
-    exit 0
-    ;;
-  add-generic-password)
-    value=""
-    while [ "$#" -gt 0 ]; do
-      if [ "$1" = "-w" ]; then
-        value="$2"
-        shift 2
-        continue
-      fi
-      shift
-    done
-    printf '%s' "$value" > "${SECURITY_ADD_CAPTURE}"
-    ;;
-  *)
-    exit 2
-    ;;
-esac`)
-
-		token := detectAnthropicTokenPlatform(nil)
-		if token != "keychain-token" {
-			t.Fatalf("detectAnthropicTokenPlatform() = %q, want keychain-token", token)
-		}
-
-		creds := detectAnthropicCredentialsPlatform(nil)
-		if creds == nil {
-			t.Fatal("detectAnthropicCredentialsPlatform() returned nil")
-		}
-		if creds.AccessToken != "keychain-token" || creds.RefreshToken != "keychain-refresh" {
-			t.Fatalf("unexpected keychain credentials: %+v", creds)
-		}
-	})
-
-	t.Run("WriteAnthropicCredentials continues when keychain update fails", func(t *testing.T) {
-		writeExecutableScript(t, binDir, "security", `
-cmd="$1"
-shift
-if [ "$cmd" = "find-generic-password" ]; then
-  exit 1
-fi
-exit 0`)
-
-		if err := WriteAnthropicCredentials("new-file-access", "new-file-refresh", 600); err != nil {
-			t.Fatalf("WriteAnthropicCredentials() error = %v", err)
-		}
-
-		data, err := os.ReadFile(filepath.Join(home, ".claude", ".credentials.json"))
-		if err != nil {
-			t.Fatalf("read credential file: %v", err)
-		}
-
-		var raw map[string]any
-		if err := json.Unmarshal(data, &raw); err != nil {
-			t.Fatalf("unmarshal credential file: %v", err)
-		}
-		oauth, _ := raw["claudeAiOauth"].(map[string]any)
-		if got, _ := oauth["accessToken"].(string); got != "new-file-access" {
-			t.Fatalf("file accessToken = %q, want new-file-access", got)
-		}
-		if got, _ := oauth["refreshToken"].(string); got != "new-file-refresh" {
-			t.Fatalf("file refreshToken = %q, want new-file-refresh", got)
-		}
-	})
+	creds := detectAnthropicCredentialsPlatform(nil)
+	if creds == nil {
+		t.Fatal("detectAnthropicCredentialsPlatform() returned nil")
+	}
+	if creds.AccessToken != "keychain-token" || creds.RefreshToken != "keychain-refresh" {
+		t.Fatalf("unexpected keychain credentials: %+v", creds)
+	}
 }
 
 func TestParseMiniMaxTimestamp_MoreBranches(t *testing.T) {

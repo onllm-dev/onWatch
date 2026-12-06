@@ -100,3 +100,137 @@ func TestWriteAnthropicCredentials_FileStoreSucceedsWithoutKeychain(t *testing.T
 		t.Fatalf("WriteAnthropicCredentials() error = %v", err)
 	}
 }
+
+// The default runner must refuse to execute anything in test mode. A test that
+// forgets fakeCredentialCommand then fails loudly instead of running the real
+// `security` or `secret-tool` against the developer's Keychain or keyring.
+func TestCredentialCommand_RefusesInTestMode(t *testing.T) {
+	if !IsTestMode() {
+		t.Fatal("api tests must run in test mode")
+	}
+	// A name that cannot resolve: even before the guard existed this test
+	// could not run a real helper.
+	_, err := credentialCommand("onwatch-test-no-such-helper", "")
+	if !errors.Is(err, errCredentialCommandInTestMode) {
+		t.Fatalf("err = %v, want errCredentialCommandInTestMode", err)
+	}
+}
+
+// keychainRunner fakes `security`: find returns findOut (or findErr), add
+// returns addErr. Nothing real is executed.
+func keychainRunner(t *testing.T, findOut string, findErr, addErr error) {
+	t.Helper()
+	fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+		if name != "security" {
+			t.Fatalf("unexpected command %q", name)
+		}
+		switch args[0] {
+		case "find-generic-password":
+			if findErr != nil {
+				return nil, findErr
+			}
+			return []byte(findOut), nil
+		case "add-generic-password":
+			return nil, addErr
+		}
+		t.Fatalf("unexpected security subcommand %q", args[0])
+		return nil, nil
+	})
+}
+
+func readCredentialsFileRefreshToken(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read credentials file: %v", err)
+	}
+	creds, err := parseFullClaudeCredentials(data)
+	if err != nil || creds == nil {
+		t.Fatalf("parse credentials file: %v", err)
+	}
+	return creds.RefreshToken
+}
+
+// Regression test: the Keychain item exists, so it is what Claude Code and
+// onWatch read, but the in-place update failed. It still holds the consumed
+// refresh token. Writing the file alone does not persist the pair, and
+// reporting success would let the agent drop the only usable copy.
+func TestPersistAnthropicCredentials_StaleKeychainIsAnError(t *testing.T) {
+	home := t.TempDir()
+	testhome.SetTestHome(t, home)
+	path := writeAnthropicCredentialsFile(t, home, `{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh"}}`)
+	keychainRunner(t, `{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh"}}`, nil, errors.New("exit status 1"))
+
+	err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600)
+	if !errors.Is(err, errCredentialStoreStale) {
+		t.Fatalf("err = %v, want errCredentialStoreStale", err)
+	}
+	// The file is still written as a backup.
+	if got := readCredentialsFileRefreshToken(t, path); got != "new-refresh" {
+		t.Fatalf("file refresh token = %q, want new-refresh", got)
+	}
+}
+
+// Without a readable Keychain item, readers fall back to the file, so a file
+// write alone persists the pair.
+func TestPersistAnthropicCredentials_NoKeychainItemUsesFile(t *testing.T) {
+	home := t.TempDir()
+	testhome.SetTestHome(t, home)
+	path := writeAnthropicCredentialsFile(t, home, `{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh"}}`)
+	keychainRunner(t, "", errors.New("exit status 44"), nil)
+
+	if err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600); err != nil {
+		t.Fatalf("err = %v, want nil when the file holds the new pair", err)
+	}
+	if got := readCredentialsFileRefreshToken(t, path); got != "new-refresh" {
+		t.Fatalf("file refresh token = %q, want new-refresh", got)
+	}
+}
+
+func TestPersistAnthropicCredentials_NoKeychainItemAndNoFileIsAnError(t *testing.T) {
+	testhome.SetTestHome(t, t.TempDir())
+	keychainRunner(t, "", errors.New("exit status 44"), nil)
+
+	err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist when no store persisted the tokens", err)
+	}
+}
+
+// The Keychain is the store Claude Code reads on macOS: when it accepts the
+// pair, a missing backup file is not a failure.
+func TestPersistAnthropicCredentials_KeychainWithoutFileSucceeds(t *testing.T) {
+	testhome.SetTestHome(t, t.TempDir())
+	keychainRunner(t, `{"claudeAiOauth":{"accessToken":"old-access"}}`, nil, nil)
+
+	if err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600); err != nil {
+		t.Fatalf("err = %v, want nil when the Keychain holds the new pair", err)
+	}
+}
+
+// Same rule for the Linux keyring: an existing entry whose store failed is
+// stale and must surface as an error even though the file was written.
+func TestPersistAnthropicCredentials_StaleLinuxKeyringIsAnError(t *testing.T) {
+	home := t.TempDir()
+	testhome.SetTestHome(t, home)
+	writeAnthropicCredentialsFile(t, home, `{"claudeAiOauth":{"accessToken":"old-access","refreshToken":"old-refresh"}}`)
+	fakeCredentialCommand(t, func(name, stdin string, args ...string) ([]byte, error) {
+		if args[0] == "lookup" {
+			return []byte(`{"claudeAiOauth":{"accessToken":"old-access"}}`), nil
+		}
+		return nil, errors.New("exit status 1")
+	})
+
+	err := persistAnthropicCredentials("Linux keyring", writeCredentialsToLinuxKeyring, "new-access", "new-refresh", 600)
+	if !errors.Is(err, errCredentialStoreStale) {
+		t.Fatalf("err = %v, want errCredentialStoreStale", err)
+	}
+}
+
+// Test mode never selects a primary store, so WriteAnthropicCredentials cannot
+// reach the real Keychain or keyring from a test.
+func TestPrimaryCredentialStore_NoneInTestMode(t *testing.T) {
+	if name, w := primaryCredentialStore(); w != nil {
+		t.Fatalf("primaryCredentialStore() = %q, want none in test mode", name)
+	}
+}

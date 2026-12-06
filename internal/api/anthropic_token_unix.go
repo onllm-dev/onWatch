@@ -16,11 +16,27 @@ import (
 	"time"
 )
 
+var (
+	// errCredentialCommandInTestMode is returned by the real helper runner in
+	// test mode, so a test that forgot to fake it fails instead of touching
+	// the developer's Keychain or keyring.
+	errCredentialCommandInTestMode = errors.New("anthropic: test mode refuses to run a credential-store helper")
+
+	// errCredentialStoreStale marks a Keychain/keyring write that failed after
+	// the existing item was read. The item still holds the consumed token
+	// pair, and readers (Claude Code and onWatch) prefer it over the file.
+	errCredentialStoreStale = errors.New("credential store still holds the previous tokens")
+)
+
 // credentialCommand runs a credential-store helper binary. It is a package
 // variable so tests can replace it and never execute the real `security` or
 // `secret-tool` binary, which would touch the developer's real Keychain or
 // keyring. An empty stdin leaves the child with no input, like exec.Command.
+// A missing binary surfaces as an exec.ErrNotFound error.
 var credentialCommand = func(name, stdin string, args ...string) ([]byte, error) {
+	if testMode {
+		return nil, errCredentialCommandInTestMode
+	}
 	cmd := exec.Command(name, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
@@ -218,28 +234,45 @@ func detectAnthropicCredentialsPlatform(logger *slog.Logger) *AnthropicCredentia
 //
 // Related: https://github.com/onllm-dev/onWatch/issues/16
 func WriteAnthropicCredentials(accessToken, refreshToken string, expiresIn int) error {
+	name, primary := primaryCredentialStore()
+	return persistAnthropicCredentials(name, primary, accessToken, refreshToken, expiresIn)
+}
+
+// credentialStoreWriter writes a rotated OAuth token pair to one credential store.
+type credentialStoreWriter func(accessToken, refreshToken string, expiresIn int) error
+
+// primaryCredentialStore returns the store Claude Code reads first on this
+// platform: the macOS Keychain or the Linux keyring. It returns nil on other
+// platforms and always in test mode, so tests never write the real one.
+func primaryCredentialStore() (string, credentialStoreWriter) {
+	if testMode {
+		return "", nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return "macOS Keychain", writeCredentialsToKeychain
+	case "linux":
+		return "Linux keyring", writeCredentialsToLinuxKeyring
+	}
+	return "", nil
+}
+
+// persistAnthropicCredentials writes the pair to the primary store (when there
+// is one) and to the credentials file, and reports whether it was persisted
+// where readers will find it. It is separate from WriteAnthropicCredentials
+// so tests can drive it with a fake primary store while test mode stays on.
+func persistAnthropicCredentials(primaryName string, primary credentialStoreWriter, accessToken, refreshToken string, expiresIn int) error {
 	// primaryOK records whether the Keychain/keyring, the store Claude Code
 	// reads on macOS and Linux, accepted the new tokens. The file is only a
 	// backup there.
 	primaryOK := false
-	if !testMode {
-		// On macOS, update Keychain first (primary credential store)
-		if runtime.GOOS == "darwin" {
-			if err := writeCredentialsToKeychain(accessToken, refreshToken, expiresIn); err != nil {
-				// Do not log token values: the error only names the failed command.
-				slog.Warn("Failed to update macOS Keychain", "error", err)
-			} else {
-				primaryOK = true
-			}
-		}
-
-		// On Linux, update GNOME Keyring first (primary credential store)
-		if runtime.GOOS == "linux" {
-			if err := writeCredentialsToLinuxKeyring(accessToken, refreshToken, expiresIn); err != nil {
-				slog.Warn("Failed to update Linux keyring", "error", err)
-			} else {
-				primaryOK = true
-			}
+	var primaryErr error
+	if primary != nil {
+		if primaryErr = primary(accessToken, refreshToken, expiresIn); primaryErr != nil {
+			// Do not log token values: the error only names the failed step.
+			slog.Warn("Failed to update credential store", "store", primaryName, "error", primaryErr)
+		} else {
+			primaryOK = true
 		}
 	}
 
@@ -252,9 +285,14 @@ func WriteAnthropicCredentials(accessToken, refreshToken string, expiresIn int) 
 		}
 		return nil
 	}
-	// No primary store was written (unsupported platform, test mode, or a
-	// Keychain/keyring failure): the file is the only remaining chance to
-	// persist the rotated one-time refresh token, so surface its error.
+	if errors.Is(primaryErr, errCredentialStoreStale) {
+		// The existing item still holds the consumed pair and readers prefer
+		// it, so the file alone has not persisted the new tokens.
+		return fmt.Errorf("%s: %w", primaryName, primaryErr)
+	}
+	// No primary item exists (unsupported platform, test mode, or nothing to
+	// read): readers use the file, the only remaining chance to persist the
+	// rotated one-time refresh token, so surface its error.
 	return fileErr
 }
 
@@ -271,12 +309,8 @@ func writeCredentialsToLinuxKeyring(accessToken, refreshToken string, expiresIn 
 		return errors.New("cannot determine username for keyring")
 	}
 
-	// Check if secret-tool is available
-	if _, err := exec.LookPath("secret-tool"); err != nil {
-		return fmt.Errorf("secret-tool not found: %w", err)
-	}
-
-	// Read existing keyring entry to preserve other fields
+	// Read existing keyring entry to preserve other fields. A missing
+	// secret-tool binary fails here with exec.ErrNotFound.
 	out, err := credentialCommand("secret-tool", "", "lookup",
 		"service", "Claude Code-credentials",
 		"account", username)
@@ -312,7 +346,7 @@ func writeCredentialsToLinuxKeyring(accessToken, refreshToken string, expiresIn 
 		"--label", "Claude Code-credentials",
 		"service", "Claude Code-credentials",
 		"account", username); err != nil {
-		return fmt.Errorf("write keyring: %w", err)
+		return fmt.Errorf("write keyring: %w: %w", errCredentialStoreStale, err)
 	}
 
 	return nil
@@ -370,7 +404,7 @@ func writeCredentialsToKeychain(accessToken, refreshToken string, expiresIn int)
 		"-w", string(newData),
 		"-U")
 	if err != nil {
-		return fmt.Errorf("write Keychain: %w", err)
+		return fmt.Errorf("write Keychain: %w: %w", errCredentialStoreStale, err)
 	}
 
 	return nil
