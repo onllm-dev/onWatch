@@ -26,6 +26,10 @@ type NotificationEngine struct {
 
 	// now is overridable in tests so cooldown behaviour is deterministic.
 	now func() time.Time
+
+	// beforeSMTPHealWrite, when set by tests, runs between ConfigureSMTP's
+	// read of the smtp setting and its self-heal write. Nil in production.
+	beforeSMTPHealWrite func()
 }
 
 // NotificationConfig holds threshold and delivery settings.
@@ -341,8 +345,17 @@ func (e *NotificationEngine) ConfigureSMTP() error {
 			if reEncrypted, reEncErr := Encrypt(plaintext, key); reEncErr == nil {
 				s.Password = reEncrypted
 				if smtpJSONUpdated, marshalErr := json.Marshal(s); marshalErr == nil {
-					if saveErr := e.store.SetSetting("smtp", string(smtpJSONUpdated)); saveErr != nil {
+					if e.beforeSMTPHealWrite != nil {
+						e.beforeSMTPHealWrite()
+					}
+					// Write only if the blob is still the one read above. A
+					// Settings save or admin password re-key may have replaced
+					// it meanwhile, possibly under a new key; overwriting that
+					// with a value derived from the stale read would lose it.
+					if saved, saveErr := e.store.CompareAndSetSetting("smtp", smtpJSON, string(smtpJSONUpdated)); saveErr != nil {
 						e.logger.Warn("failed to persist normalized SMTP password", "error", saveErr)
+					} else if !saved {
+						e.logger.Info("skipped SMTP password normalization: settings changed concurrently")
 					} else {
 						e.logger.Info("normalized stored SMTP password to a single current-key layer",
 							"layers_removed", layers, "legacy_key", usedLegacy)

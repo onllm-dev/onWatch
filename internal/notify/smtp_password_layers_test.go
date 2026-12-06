@@ -198,6 +198,36 @@ func TestConfigureSMTP_PeelsMixedLegacyAndCurrentLayers(t *testing.T) {
 	}
 }
 
+// TestConfigureSMTP_HealDoesNotOverwriteConcurrentChange covers the self-heal
+// racing a Settings save or an admin password re-key. Both rewrite the whole
+// smtp blob; if one lands between ConfigureSMTP's read and its heal write, an
+// unconditional write would put back a value derived from the stale read, for
+// example one encrypted with the key that the re-key just retired.
+func TestConfigureSMTP_HealDoesNotOverwriteConcurrentChange(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	defer s.Close()
+
+	key, _ := GenerateEncryptionKey()
+	engine := newTestEngine(t, s)
+	engine.SetEncryptionKey(key)
+	storeNestedSMTPSettings(t, engine, "smtp.example.com", 587, nestSMTPPassword(t, "fake-race-pass", key, 2))
+
+	const concurrent = `{"host":"smtp.example.com","port":587,"password":"written-by-a-concurrent-re-key"}`
+	engine.beforeSMTPHealWrite = func() {
+		if err := s.SetSetting("smtp", concurrent); err != nil {
+			t.Errorf("concurrent SetSetting: %v", err)
+		}
+	}
+
+	if err := engine.ConfigureSMTP(); err != nil {
+		t.Fatalf("ConfigureSMTP: %v", err)
+	}
+	if raw, _ := s.GetSetting("smtp"); raw != concurrent {
+		t.Fatalf("self-heal overwrote a concurrent smtp change:\n got %s\nwant %s", raw, concurrent)
+	}
+}
+
 func TestDecryptSMTPPassword_LayerCounts(t *testing.T) {
 	t.Parallel()
 	key, _ := GenerateEncryptionKey()

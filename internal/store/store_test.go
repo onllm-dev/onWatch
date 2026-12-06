@@ -682,6 +682,41 @@ func TestStore_SetAndGetSetting(t *testing.T) {
 	}
 }
 
+// CompareAndSetSetting lets a read-modify-write (the SMTP password self-heal)
+// skip its write when another writer changed the value since it was read.
+func TestStore_CompareAndSetSetting(t *testing.T) {
+	t.Parallel()
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("Failed to create store: %v", err)
+	}
+	defer s.Close()
+
+	if ok, err := s.CompareAndSetSetting("smtp", "", "new"); err != nil || ok {
+		t.Fatalf("missing key: got (%v, %v), want (false, nil)", ok, err)
+	}
+	if val, _ := s.GetSetting("smtp"); val != "" {
+		t.Fatalf("missing key must not be created, got %q", val)
+	}
+
+	if err := s.SetSetting("smtp", "read"); err != nil {
+		t.Fatalf("SetSetting: %v", err)
+	}
+	if ok, err := s.CompareAndSetSetting("smtp", "stale", "new"); err != nil || ok {
+		t.Fatalf("stale expected value: got (%v, %v), want (false, nil)", ok, err)
+	}
+	if val, _ := s.GetSetting("smtp"); val != "read" {
+		t.Fatalf("stale compare must leave the value alone, got %q", val)
+	}
+
+	if ok, err := s.CompareAndSetSetting("smtp", "read", "new"); err != nil || !ok {
+		t.Fatalf("matching expected value: got (%v, %v), want (true, nil)", ok, err)
+	}
+	if val, _ := s.GetSetting("smtp"); val != "new" {
+		t.Fatalf("matching compare must write, got %q", val)
+	}
+}
+
 func TestStore_AutoRefreshTokensEnabled_DefaultTrue(t *testing.T) {
 	t.Parallel()
 	if !(*Store)(nil).AutoRefreshTokensEnabled() {

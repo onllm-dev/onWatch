@@ -2200,6 +2200,21 @@ func (s *Store) SetSetting(key, value string) error {
 	return nil
 }
 
+// CompareAndSetSetting replaces an existing setting with value only while it
+// still equals expected, and reports whether it wrote. A read-modify-write
+// uses it so a concurrent writer's newer value is never overwritten.
+func (s *Store) CompareAndSetSetting(key, expected, value string) (bool, error) {
+	res, err := s.db.Exec("UPDATE settings SET value = ? WHERE key = ? AND value = ?", value, key, expected)
+	if err != nil {
+		return false, fmt.Errorf("store.CompareAndSetSetting: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store.CompareAndSetSetting: %w", err)
+	}
+	return n > 0, nil
+}
+
 // AutoRefreshTokensEnabled reports whether onWatch may perform OAuth token
 // refresh and write tokens back to coding-harness credential stores.
 // Defaults to true when unset (backward-compatible with existing installs).
