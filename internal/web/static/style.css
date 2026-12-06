@@ -103,6 +103,30 @@
   --chart-search: #F59E0B;
   --chart-toolcalls: #3B82F6;
   --chart-anthropic: #D97757;
+
+  /* Aliases for tokens referenced by the notification center, card chips and
+     the settings account lists. Each points at a token that already themes
+     itself; data-theme sits on <html> (this same element), so one definition
+     resolves to the right value in both light and dark. */
+  --accent-red: var(--status-danger);
+  --accent-amber: var(--accent-peach);
+  --accent-amber-muted: var(--accent-peach-muted);
+  --border-subtle: var(--border-light);
+  --surface-elevated: var(--surface-raised);
+  --surface-hover: var(--surface-card-alt);
+  --bg-primary: var(--surface-page);
+  --on-surface: var(--text-primary);
+  --on-surface-variant: var(--text-secondary);
+  --outline: var(--text-muted);
+  --outline-variant: var(--border-light);
+  --surface-container: var(--surface-card-alt);
+  --border: var(--border-default);
+  --text-disabled: var(--text-muted);
+
+  /* Foreground for filled accent controls. White fails WCAG AA on both theme
+     teals (2.5:1 dark, 3.7:1 light) and on coral (3.1:1); this near-black
+     clears 4.5:1 on each (7.5:1, 5.0:1, 5.7:1). */
+  --text-on-accent: #0B1220;
 }
 
 /* ═══════════════════════════════════════════
@@ -236,7 +260,7 @@ button, input, select { font-family: inherit; }
   top: -40px;
   left: 0;
   background: var(--accent-teal);
-  color: var(--text-inverse);
+  color: var(--text-on-accent);
   padding: 8px 16px;
   z-index: 100;
   transition: top var(--transition-base);
@@ -2064,7 +2088,7 @@ button, input, select { font-family: inherit; }
 }
 .page-btn.active {
   background: var(--accent-teal);
-  color: var(--text-inverse);
+  color: var(--text-on-accent);
   border-color: var(--accent-teal);
 }
 .page-btn:disabled {
@@ -2329,7 +2353,7 @@ button, input, select { font-family: inherit; }
   width: 100%;
   padding: 13px;
   background: var(--accent-teal);
-  color: #FFFFFF;
+  color: var(--text-on-accent);
   border: none;
   border-radius: var(--radius-md);
   font-size: 15px;
@@ -2420,7 +2444,7 @@ button, input, select { font-family: inherit; }
 
 .footer-update-btn {
   background: var(--accent-coral, #D97757);
-  color: #fff;
+  color: var(--text-on-accent);
   border: none;
   border-radius: 12px;
   padding: 4px 12px;
@@ -3057,7 +3081,7 @@ select.settings-input {
 .modal-footer-btn svg { width: 14px; height: 14px; }
 .modal-footer-btn-primary {
   background: var(--accent-teal);
-  color: var(--text-inverse);
+  color: var(--text-on-accent);
 }
 .modal-footer-btn-secondary {
   background: var(--surface-card);
@@ -3306,7 +3330,7 @@ select.settings-input {
   padding: 12px 24px;
   border: none;
   background: var(--accent-teal);
-  color: #FFFFFF;
+  color: var(--text-on-accent);
   font-size: 14px;
   font-weight: 600;
   font-family: var(--font-primary);

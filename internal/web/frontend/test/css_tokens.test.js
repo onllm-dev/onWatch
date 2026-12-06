@@ -1,0 +1,112 @@
+// style.css reads a lot of custom properties, and so do the inline styles that
+// legacy.js and the templates write. A var(--x) with no definition and no
+// fallback silently computes to the property's initial value, which is how the
+// notification center ended up with a transparent badge and unstyled text.
+// These tests keep every no-fallback reference defined, and pin the contrast
+// of the filled buttons.
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+// vitest runs from internal/web/frontend (see package.json / app.sh).
+const webDir = resolve(process.cwd(), '..');
+const read = (rel) => readFileSync(resolve(webDir, rel), 'utf8');
+const css = read('static/style.css');
+
+function definedTokens(source) {
+  return new Set([...source.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)].map((m) => m[1]));
+}
+
+function undefinedRefs(source, defined) {
+  const missing = new Set();
+  for (const [, name, hasFallback] of source.matchAll(/var\(\s*(--[A-Za-z0-9_-]+)\s*(,)?/g)) {
+    if (!hasFallback && !defined.has(name)) missing.add(name);
+  }
+  return [...missing].sort();
+}
+
+// The declaration block of the top-level (unindented, so not inside an
+// @media block) rule whose selector is exactly `selector`.
+function rule(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = css.match(new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+  if (!m) throw new Error(`no rule for ${selector}`);
+  return m[1];
+}
+
+function themeBlock(selector) {
+  const start = css.indexOf(`${selector} {`);
+  return css.slice(start, css.indexOf('\n}', start));
+}
+
+function tokenValue(block, name) {
+  const m = block.match(new RegExp(`${name}:\\s*(#[0-9A-Fa-f]{6})`));
+  return m && m[1];
+}
+
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+describe('custom properties', () => {
+  const defined = definedTokens(css);
+
+  it('defines every var() reference in style.css that has no fallback', () => {
+    expect(undefinedRefs(css, defined)).toEqual([]);
+  });
+
+  it('defines every var() reference in the dashboard script and templates', () => {
+    const sources = {
+      'frontend/legacy.js': read('frontend/legacy.js'),
+      ...Object.fromEntries(
+        readdirSync(resolve(webDir, 'templates')).map((f) => [`templates/${f}`, read(`templates/${f}`)]),
+      ),
+    };
+    const missing = Object.fromEntries(
+      Object.entries(sources)
+        .map(([file, src]) => [file, undefinedRefs(src, defined)])
+        .filter(([, refs]) => refs.length > 0),
+    );
+    expect(missing).toEqual({});
+  });
+});
+
+describe('filled accent controls', () => {
+  const light = themeBlock(':root');
+  const dark = themeBlock('[data-theme="dark"]');
+  const onAccent = tokenValue(light, '--text-on-accent');
+
+  it('clears WCAG AA (4.5:1) on the teal of both themes', () => {
+    expect(onAccent).toBeTruthy();
+    for (const block of [light, dark]) {
+      expect(contrast(onAccent, tokenValue(block, '--accent-teal'))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('clears WCAG AA on the coral update button', () => {
+    expect(rule('.footer-update-btn')).toMatch(/background:\s*var\(--accent-coral, (#[0-9A-Fa-f]{6})\)/);
+    const coral = rule('.footer-update-btn').match(/var\(--accent-coral, (#[0-9A-Fa-f]{6})\)/)[1];
+    expect(contrast(onAccent, coral)).toBeGreaterThanOrEqual(4.5);
+    expect(rule('.footer-update-btn')).toMatch(/color:\s*var\(--text-on-accent\)/);
+  });
+
+  it('uses that foreground on every filled teal control', () => {
+    for (const selector of [
+      '.login-button',
+      '.settings-save-btn',
+      '.skip-link',
+      '.page-btn.active',
+      '.modal-footer-btn-primary',
+    ]) {
+      expect(rule(selector)).toMatch(/background:\s*var\(--accent-teal\)/);
+      expect(rule(selector)).toMatch(/color:\s*var\(--text-on-accent\)/);
+    }
+  });
+});
