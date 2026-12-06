@@ -319,3 +319,22 @@ describe('charts', () => {
   });
 });
 
+describe('copy', () => {
+  it('capitalizes the Grok and Kimi card label like the other providers', () => {
+    for (const [provider, render] of [['grok', renderGrokQuotaCards], ['kimi', renderKimiQuotaCards]]) {
+      const el = container(`copy-${provider}`);
+      render([{ name: 'weekly', utilization: 10 }], el.id);
+      expect(el.querySelector('.usage-fraction').textContent).toBe('Utilization');
+    }
+  });
+
+  it('shows onllm.dev once in the footers and names the API metric consistently', () => {
+    for (const page of ['dashboard', 'settings']) {
+      const html = readFileSync(resolve(process.cwd(), `../templates/${page}.html`), 'utf8');
+      const footer = html.slice(html.indexOf('<footer class="app-footer">'));
+      expect(footer.match(/>onllm\.dev</g)).toHaveLength(1);
+    }
+    const dashboard = readFileSync(resolve(process.cwd(), '../templates/dashboard.html'), 'utf8');
+    expect(dashboard).not.toContain('Tokens per Request');
+  });
+});

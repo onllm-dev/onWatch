@@ -1008,7 +1008,9 @@ function loadAPIIntegrationsPreferences() {
     const metric = localStorage.getItem('onwatch-api-integrations-metric');
     State.apiIntegrationsSelectedMetric = normalizeAPIIntegrationsMetric(metric);
     const activeWindow = localStorage.getItem('onwatch-api-integrations-active-window');
-    if (activeWindow) {
+    // Only accept a window the selector offers: the "Active Integrations (...)"
+    // label prints this value while parseAPIIntegrationsWindow falls back to 8d.
+    if (API_INTEGRATIONS_ACTIVE_WINDOWS.includes(activeWindow)) {
       State.apiIntegrationsActiveWindow = activeWindow;
     }
   } catch (e) {
@@ -1044,6 +1046,8 @@ function formatBytes(value) {
   }
   return `${size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
 }
+
+const API_INTEGRATIONS_ACTIVE_WINDOWS = ['24h', '3d', '8d', '30d'];
 
 function parseAPIIntegrationsWindow(value = State.apiIntegrationsActiveWindow) {
   switch (value) {
@@ -4178,7 +4182,7 @@ function renderGrokQuotaCards(quotas, containerId) {
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="percent-grok-${escapeHTML(name)}">${pctStr}%</span>
-        <span class="usage-fraction" id="fraction-grok-${escapeHTML(name)}">utilization</span>
+        <span class="usage-fraction" id="fraction-grok-${escapeHTML(name)}">Utilization</span>
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
@@ -4277,7 +4281,7 @@ function renderKimiQuotaCards(quotas, containerId) {
       </header>
       <div class="progress-stats">
         <span class="usage-percent" id="percent-kimi-${escapeHTML(name)}">${pctStr}%</span>
-        <span class="usage-fraction" id="fraction-kimi-${escapeHTML(name)}">utilization</span>
+        <span class="usage-fraction" id="fraction-kimi-${escapeHTML(name)}">Utilization</span>
       </div>
       <div class="progress-wrapper">
         <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
@@ -4385,7 +4389,7 @@ function renderOpenCodeQuotaCards(quotas, containerId) {
   if (!container) return;
 
   if (!Array.isArray(quotas) || quotas.length === 0) {
-    container.innerHTML = '<p class="empty-state">No OpenCode data available</p>';
+    container.innerHTML = '<p class="empty-state">No OpenCode Go data available</p>';
     return;
   }
 
