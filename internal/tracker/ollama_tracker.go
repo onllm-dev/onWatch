@@ -3,6 +3,7 @@ package tracker
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
@@ -15,8 +16,6 @@ type OllamaTracker struct {
 	store      *store.Store
 	logger     *slog.Logger
 	lastValues map[string]float64
-	lastResets map[string]string
-	hasLast    bool
 	onReset    func(quotaName string)
 }
 
@@ -46,155 +45,123 @@ func NewOllamaTracker(store *store.Store, logger *slog.Logger) *OllamaTracker {
 		store:      store,
 		logger:     logger,
 		lastValues: make(map[string]float64),
-		lastResets: make(map[string]string),
 	}
 }
 
+// Process receives the quotas reported by one poll.
 func (t *OllamaTracker) Process(snapshot *api.OllamaSnapshot) error {
+	if len(snapshot.Quotas) == 0 {
+		return nil
+	}
+
+	credits := slices.ContainsFunc(snapshot.Quotas, func(q api.OllamaQuota) bool {
+		return q.Name == api.OllamaQuotaMonthly
+	})
+	names, err := t.store.QueryAllOllamaQuotaNames()
+	if err != nil {
+		return fmt.Errorf("ollama tracker: list quotas: %w", err)
+	}
+	for _, name := range names {
+		// Credits and usage windows belong to different plans, so a quota of the
+		// other kind is over. A window missing from one response is not.
+		if (name == api.OllamaQuotaMonthly) == credits {
+			continue
+		}
+		cycle, err := t.store.QueryActiveOllamaCycle(name)
+		if err != nil {
+			return fmt.Errorf("ollama tracker: %s: query active cycle: %w", name, err)
+		}
+		if cycle != nil {
+			if err := t.store.CloseOllamaCycle(name, snapshot.CapturedAt, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+				return fmt.Errorf("ollama tracker: %s: close unavailable quota: %w", name, err)
+			}
+		}
+		delete(t.lastValues, name)
+	}
+
 	for _, quota := range snapshot.Quotas {
-		if err := t.processQuota(quota, snapshot.CapturedAt); err != nil {
+		if err := t.processQuota(quota, snapshot.CapturedAt, snapshot.Balance != nil); err != nil {
 			return fmt.Errorf("ollama tracker: %s: %w", quota.Name, err)
 		}
 	}
-
-	t.hasLast = true
 	return nil
 }
 
-func (t *OllamaTracker) processQuota(quota api.OllamaQuota, capturedAt time.Time) error {
-	quotaName := quota.Name
-	currentUtil := quota.Utilization
+func (t *OllamaTracker) startCycle(quota api.OllamaQuota, capturedAt time.Time) error {
+	if _, err := t.store.CreateOllamaCycle(quota.Name, capturedAt, quota.ResetsAt); err != nil {
+		return fmt.Errorf("failed to create cycle: %w", err)
+	}
+	if err := t.store.UpdateOllamaCycle(quota.Name, quota.Utilization, 0); err != nil {
+		return fmt.Errorf("failed to set initial peak: %w", err)
+	}
+	t.lastValues[quota.Name] = quota.Utilization
+	return nil
+}
 
-	cycle, err := t.store.QueryActiveOllamaCycle(quotaName)
+func (t *OllamaTracker) processQuota(quota api.OllamaQuota, capturedAt time.Time, authoritative bool) error {
+	cycle, err := t.store.QueryActiveOllamaCycle(quota.Name)
 	if err != nil {
 		return fmt.Errorf("failed to query active cycle: %w", err)
 	}
 
-	if cycle == nil {
-		_, err := t.store.CreateOllamaCycle(quotaName, capturedAt, quota.ResetsAt)
+	// The old /api/usage snapshots used an inferred reset and possibly an
+	// inferred allowance. End that partial cycle without reporting a reset.
+	// Looking at the cycle's first snapshot also works after a restart between
+	// inserting the first /api/balance snapshot and processing it.
+	if cycle != nil && authoritative {
+		newFormat, found, err := t.store.QueryOllamaCycleOrigin(cycle)
 		if err != nil {
-			return fmt.Errorf("failed to create cycle: %w", err)
+			return fmt.Errorf("failed to query cycle origin: %w", err)
 		}
-		if err := t.store.UpdateOllamaCycle(quotaName, currentUtil, 0); err != nil {
-			return fmt.Errorf("failed to set initial peak: %w", err)
-		}
-		t.lastValues[quotaName] = currentUtil
-		if quota.ResetsAt != nil {
-			t.lastResets[quotaName] = quota.ResetsAt.Format(time.RFC3339Nano)
-		}
-		t.logger.Info("Created new Ollama cycle",
-			"quota", quotaName,
-			"resetsAt", quota.ResetsAt,
-			"initialUtil", currentUtil,
-		)
-		return nil
-	}
-
-	resetDetected := false
-	resetReason := ""
-	storedResetPassed := cycle.ResetsAt != nil && capturedAt.After(cycle.ResetsAt.Add(2*time.Minute))
-	currentResetIsFuture := quota.ResetsAt != nil && quota.ResetsAt.After(capturedAt)
-	if storedResetPassed && !currentResetIsFuture {
-		resetDetected = true
-		resetReason = "time-based (stored ResetsAt passed)"
-	}
-
-	if !resetDetected {
-		if quota.ResetsAt != nil && cycle.ResetsAt != nil {
-			diff := quota.ResetsAt.Sub(*cycle.ResetsAt)
-			if diff < 0 {
-				diff = -diff
+		if found && !newFormat {
+			if err := t.store.CloseOllamaCycle(quota.Name, capturedAt, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+				return fmt.Errorf("failed to close legacy cycle: %w", err)
 			}
-			if diff > ollamaResetDriftTolerance {
-				resetDetected = true
-				resetReason = "api-based (ResetsAt changed)"
-			}
-		} else if quota.ResetsAt != nil && cycle.ResetsAt == nil {
-			resetDetected = true
-			resetReason = "api-based (new ResetsAt appeared)"
+			delete(t.lastValues, quota.Name)
+			cycle = nil
 		}
 	}
+	if cycle == nil {
+		return t.startCycle(quota, capturedAt)
+	}
 
+	// A changed deadline alone is not proof of a reset: the provider can
+	// correct a future deadline. Wait until the previous deadline has passed
+	// and a new, later one is reported. Do not reset repeatedly on stale data.
+	resetDetected := cycle.ResetsAt != nil && quota.ResetsAt != nil &&
+		!capturedAt.Before(*cycle.ResetsAt) && quota.ResetsAt.After(capturedAt) &&
+		quota.ResetsAt.After(cycle.ResetsAt.Add(ollamaResetDriftTolerance))
 	if resetDetected {
-		cycleEndTime := capturedAt
-		if cycle.ResetsAt != nil && capturedAt.After(*cycle.ResetsAt) {
-			cycleEndTime = *cycle.ResetsAt
-		}
-
-		if t.hasLast {
-			if lastUtil, ok := t.lastValues[quotaName]; ok {
-				delta := currentUtil - lastUtil
-				if delta > 0 {
-					cycle.TotalDelta += delta
-				}
-				if currentUtil > cycle.PeakUtilization {
-					cycle.PeakUtilization = currentUtil
-				}
-			}
-		}
-
-		if err := t.store.CloseOllamaCycle(quotaName, cycleEndTime, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+		if err := t.store.CloseOllamaCycle(quota.Name, *cycle.ResetsAt, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
 			return fmt.Errorf("failed to close cycle: %w", err)
 		}
-
-		if _, err := t.store.CreateOllamaCycle(quotaName, capturedAt, quota.ResetsAt); err != nil {
-			return fmt.Errorf("failed to create new cycle: %w", err)
+		if err := t.startCycle(quota, capturedAt); err != nil {
+			return err
 		}
-		if err := t.store.UpdateOllamaCycle(quotaName, currentUtil, 0); err != nil {
-			return fmt.Errorf("failed to set initial peak: %w", err)
-		}
-
-		t.lastValues[quotaName] = currentUtil
-		if quota.ResetsAt != nil {
-			t.lastResets[quotaName] = quota.ResetsAt.Format(time.RFC3339Nano)
-		}
-		t.logger.Info("Detected Ollama quota reset",
-			"quota", quotaName,
-			"reason", resetReason,
-			"oldResetsAt", cycle.ResetsAt,
-			"newResetsAt", quota.ResetsAt,
-			"cycleEndTime", cycleEndTime,
-			"totalDelta", cycle.TotalDelta,
-		)
+		t.logger.Info("Detected Ollama quota reset", "quota", quota.Name,
+			"oldResetsAt", cycle.ResetsAt, "newResetsAt", quota.ResetsAt)
 		if t.onReset != nil {
-			t.onReset(quotaName)
+			t.onReset(quota.Name)
 		}
 		return nil
 	}
 
-	if t.hasLast {
-		if lastUtil, ok := t.lastValues[quotaName]; ok {
-			delta := currentUtil - lastUtil
-			if delta > 0 {
-				cycle.TotalDelta += delta
-			}
-			if currentUtil > cycle.PeakUtilization {
-				cycle.PeakUtilization = currentUtil
-			}
-			if err := t.store.UpdateOllamaCycle(quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
-				return fmt.Errorf("failed to update cycle: %w", err)
-			}
-		} else {
-			if currentUtil > cycle.PeakUtilization {
-				cycle.PeakUtilization = currentUtil
-				if err := t.store.UpdateOllamaCycle(quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
-					return fmt.Errorf("failed to update cycle: %w", err)
-				}
-			}
-		}
-	} else {
-		if currentUtil > cycle.PeakUtilization {
-			cycle.PeakUtilization = currentUtil
-			if err := t.store.UpdateOllamaCycle(quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
-				return fmt.Errorf("failed to update cycle: %w", err)
-			}
+	// Keep corrections from the source in sync without inventing a reset.
+	if quota.ResetsAt != nil && (cycle.ResetsAt == nil || !quota.ResetsAt.Equal(*cycle.ResetsAt)) {
+		if err := t.store.UpdateOllamaCycleReset(quota.Name, quota.ResetsAt); err != nil {
+			return fmt.Errorf("failed to update reset time: %w", err)
 		}
 	}
-
-	t.lastValues[quotaName] = currentUtil
-	if quota.ResetsAt != nil {
-		t.lastResets[quotaName] = quota.ResetsAt.Format(time.RFC3339Nano)
+	if last, ok := t.lastValues[quota.Name]; ok && quota.Utilization > last {
+		cycle.TotalDelta += quota.Utilization - last
 	}
+	if quota.Utilization > cycle.PeakUtilization {
+		cycle.PeakUtilization = quota.Utilization
+	}
+	if err := t.store.UpdateOllamaCycle(quota.Name, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+		return fmt.Errorf("failed to update cycle: %w", err)
+	}
+	t.lastValues[quota.Name] = quota.Utilization
 	return nil
 }
 

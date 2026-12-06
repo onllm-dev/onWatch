@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -58,14 +59,16 @@ func WithOllamaHTTPTransport(rt http.RoundTripper) OllamaClientOption {
 	}
 }
 
-// WithOllamaMonthlyLimit overrides the plan-derived included usage cap (USD).
+// WithOllamaMonthlyLimit overrides the included credit quota limit in USD.
+// It has no effect on legacy percentage windows.
 func WithOllamaMonthlyLimit(usd float64) OllamaClientOption {
 	return func(c *OllamaClient) {
 		c.monthlyLimit = usd
 	}
 }
 
-// WithOllamaResetDay overrides the reset day of month (1-31).
+// WithOllamaResetDay overrides the monthly credit quota reset day (1-31).
+// It has no effect on legacy percentage windows.
 func WithOllamaResetDay(day int) OllamaClientOption {
 	return func(c *OllamaClient) {
 		c.resetDay = day
@@ -105,21 +108,37 @@ func NewOllamaClient(apiKey string, logger *slog.Logger, opts ...OllamaClientOpt
 	return c
 }
 
-// FetchSnapshot polls /api/usage (required) and /api/me (best effort) and
-// builds a snapshot. A failing /api/me only costs plan, account and derived
-// reset information; usage is still recorded.
+// FetchSnapshot obtains current quotas from /api/balance. Usage history and
+// account details are best effort; neither substitutes for a current balance.
 func (c *OllamaClient) FetchSnapshot(ctx context.Context) (*OllamaSnapshot, error) {
 	if c.apiKey == "" {
 		return nil, ErrOllamaMissingAPIKey
 	}
 
-	usageBody, err := c.do(ctx, http.MethodGet, "/api/usage")
+	balanceBody, err := c.do(ctx, http.MethodGet, "/api/balance")
 	if err != nil {
 		return nil, err
 	}
-	usage, err := ParseOllamaUsage(usageBody)
+	balance, err := ParseOllamaBalance(balanceBody)
 	if err != nil {
-		return nil, fmt.Errorf("%w: usage: %v", ErrOllamaInvalidResponse, err)
+		return nil, fmt.Errorf("%w: invalid balance JSON or format", ErrOllamaInvalidResponse)
+	}
+
+	var usage *OllamaUsageResponse
+	var validUsageBody json.RawMessage
+	usageBody, err := c.do(ctx, http.MethodGet, "/api/usage?range=7d&group_by=model")
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c.logger.Warn("Ollama usage history unavailable this poll", "error", err)
+	} else if parsed, perr := ParseOllamaUsage(usageBody); perr != nil {
+		c.logger.Warn("Ollama usage history returned unexpected JSON")
+	} else if parsed.Range != "7d" || parsed.GroupBy != "model" {
+		c.logger.Warn("Ollama usage history returned an unexpected range or grouping")
+	} else {
+		usage = parsed
+		validUsageBody = json.RawMessage(usageBody)
 	}
 
 	var me *OllamaMeResponse
@@ -128,14 +147,41 @@ func (c *OllamaClient) FetchSnapshot(ctx context.Context) (*OllamaSnapshot, erro
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		c.logger.Warn("Ollama /api/me failed; plan and reset day unavailable this poll", "error", err)
+		c.logger.Warn("Ollama account details unavailable this poll", "error", err)
 	} else if parsed, perr := ParseOllamaMe(meBody); perr != nil {
-		c.logger.Warn("Ollama /api/me returned unexpected JSON", "error", perr)
+		c.logger.Warn("Ollama account details returned unexpected JSON")
 	} else {
 		me = parsed
 	}
 
-	return BuildOllamaSnapshot(usage, me, string(usageBody), c.monthlyLimit, c.resetDay, c.now()), nil
+	// Cannot fail: both bodies were already parsed as JSON.
+	raw, _ := json.Marshal(struct {
+		Balance json.RawMessage `json:"balance"`
+		Usage   json.RawMessage `json:"usage,omitempty"`
+	}{Balance: json.RawMessage(balanceBody), Usage: validUsageBody})
+	snap := BuildOllamaSnapshot(balance, usage, me, string(raw), c.now())
+	applyOllamaOverrides(snap, c.monthlyLimit, c.resetDay)
+	return snap, nil
+}
+
+// User-supplied overrides affect the derived monthly display quota only. The
+// API-reported balances and billing period remain intact in Balance/RawJSON.
+func applyOllamaOverrides(s *OllamaSnapshot, monthlyLimit float64, resetDay int) {
+	for i := range s.Quotas {
+		q := &s.Quotas[i]
+		if q.Name != OllamaQuotaMonthly {
+			continue
+		}
+		if monthlyLimit > 0 {
+			q.Limit = monthlyLimit
+			q.Utilization = q.Used / monthlyLimit * 100
+			s.MonthlyLimitUSD = monthlyLimit
+		}
+		if anchor := OllamaResetAnchor(resetDay, nil, s.CapturedAt); anchor != nil {
+			reset := OllamaNextReset(*anchor, s.CapturedAt)
+			q.ResetsAt = &reset
+		}
+	}
 }
 
 func (c *OllamaClient) do(ctx context.Context, method, path string) ([]byte, error) {
@@ -156,9 +202,15 @@ func (c *OllamaClient) do(ctx context.Context, method, path string) ([]byte, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, ollamaMaxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, ollamaMaxBodyBytes+1))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("%w: read body: %v", ErrOllamaNetworkError, err)
+	}
+	if len(body) > ollamaMaxBodyBytes {
+		return nil, fmt.Errorf("%w: response body too large", ErrOllamaInvalidResponse)
 	}
 
 	switch {
@@ -171,19 +223,9 @@ func (c *OllamaClient) do(ctx context.Context, method, path string) ([]byte, err
 	case resp.StatusCode >= 500:
 		return nil, fmt.Errorf("%w: http %d", ErrOllamaServerError, resp.StatusCode)
 	default:
-		return nil, fmt.Errorf("%w: http %d: %s", ErrOllamaInvalidResponse, resp.StatusCode, sanitizeOllamaMessage(body))
+		// Do not echo a server response that could contain account information.
+		return nil, fmt.Errorf("%w: http %d", ErrOllamaInvalidResponse, resp.StatusCode)
 	}
-}
-
-func sanitizeOllamaMessage(body []byte) string {
-	s := strings.Join(strings.Fields(string(body)), " ")
-	if s == "" {
-		return "unknown"
-	}
-	if len(s) > 120 {
-		s = s[:120]
-	}
-	return s
 }
 
 // IsOllamaAuthError reports whether err means the key was rejected.

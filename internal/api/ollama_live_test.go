@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -24,16 +23,19 @@ func TestOllamaLive(t *testing.T) {
 
 	snap, err := NewOllamaClient(key, nil).FetchSnapshot(ctx)
 	if err != nil {
-		t.Fatalf("FetchSnapshot: %v", err)
+		t.Fatal("FetchSnapshot failed")
 	}
-	snap.RawJSON = "" // keep output short
-	snap.AccountEmail = "<redacted>"
-	out, _ := json.MarshalIndent(snap, "", "  ")
-	t.Logf("live snapshot:\n%s", out)
-	if len(snap.Quotas) != 1 || snap.Quotas[0].Name != OllamaQuotaMonthly {
-		t.Fatalf("unexpected quotas: %+v", snap.Quotas)
+	if snap == nil || snap.Balance == nil {
+		t.Fatal("FetchSnapshot did not return a balance")
 	}
-	if snap.Plan == "" {
-		t.Errorf("plan missing - /api/me failed?")
+	quotas := make(map[string]OllamaQuotaFormat, len(snap.Quotas))
+	for _, quota := range snap.Quotas {
+		quotas[quota.Name] = quota.Format
+	}
+	switch {
+	case len(snap.Quotas) == 1 && quotas[OllamaQuotaMonthly] == OllamaQuotaFormatCurrency:
+	case len(snap.Quotas) == 2 && quotas[OllamaQuotaSession] == OllamaQuotaFormatPercent && quotas[OllamaQuotaWeekly] == OllamaQuotaFormatPercent:
+	default:
+		t.Error("unexpected quota variant")
 	}
 }

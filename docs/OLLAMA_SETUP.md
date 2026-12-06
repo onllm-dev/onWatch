@@ -1,51 +1,39 @@
 # Ollama Cloud Setup Guide
 
-Track your **Ollama Cloud** included monthly usage in onWatch.
+Track **Ollama Cloud** credits or legacy usage windows in onWatch.
 
-> **Beta provider.** The ollama.com usage API is undocumented, and two details are still being confirmed with users on [issue #86](https://github.com/onllm-dev/onWatch/issues/86): the Free plan's included allowance (the page shows only a percent) and the dollar unit on paid plans. If your card shows "$X used" without a cap, set `OLLAMA_MONTHLY_LIMIT`. Reports of what your ollama.com settings page shows next to onWatch's value are very welcome there.
-
-Ollama Cloud bills against an included monthly usage allowance measured in US dollars. onWatch reads that usage from the authenticated ollama.com API with an API key you create at https://ollama.com/settings/keys.
-
----
+> **Beta provider.** The information available depends on the account and may change with the Ollama API. A current balance requires access to the Ollama Cloud API at https://ollama.com.
 
 ## Prerequisites
 
-- An [Ollama Cloud](https://ollama.com) account (Free, Pro, Max, or Team)
+- An [Ollama Cloud](https://ollama.com) account
 - An API key from https://ollama.com/settings/keys
 - onWatch installed ([Quick Start](../README.md#quick-start))
 
----
-
 ## How It Works
 
-onWatch polls two authenticated JSON endpoints on ollama.com using your API key as a `Bearer` token:
+Each poll sends the API key as a `Bearer` token to these Ollama endpoints:
 
 ```text
-GET  https://ollama.com/api/usage
-POST https://ollama.com/api/me
+GET  https://ollama.com/api/balance                        # required
+GET  https://ollama.com/api/usage?range=7d&group_by=model  # optional
+POST https://ollama.com/api/me                             # optional
 ```
 
-- `GET /api/usage` returns the included monthly usage in USD (`limits.monthly.usage`), per-model request counts for the current month, and `activity.cost` - the extra pay-as-you-go spend over the last four weeks that is charged on top of the included allowance.
-- `POST /api/me` returns your plan tier, name, email, and account creation time.
+- **Balance** is required for a successful poll. For credit-based accounts, it supplies the included allowance and remaining included balance in USD, the credit period and its reset time, and the remaining unexpired purchased balance. onWatch calculates included usage as `allowance_usd - balance_usd`. Purchased balance is separate; it is not extra usage or a charge.
+- **Legacy balance** may instead return session and weekly windows as percentages remaining, with their own reset times. onWatch displays the percentage used (`100 - remaining_percent`) for each window. It does not invent a monthly dollar allowance for these accounts.
+- **Usage history** is optional. When available, it covers the API's `7d` range (the last seven days, possibly with a partial current day) and contains per-model request counts and usage values where provided. The model breakdown can be incomplete and may be delayed. Its USD values can include both included and paid usage: they are **not** a monthly invoice, extra charges, or pay-as-you-go spend. Some legacy accounts may omit values or token counts.
+- **Account details** are optional and provide the plan when available. If usage history or account details are unavailable, balance polling can still succeed.
 
-Neither endpoint returns the monthly dollar cap or the reset time, so onWatch derives both:
+By default, the included allowance, balances, period, and reset times come from `/api/balance`, not plan-based estimates or an inferred account anniversary. The optional overrides below change the monthly quota display only.
 
-- **Cap** - taken from your plan tier (see the table below), or from `OLLAMA_MONTHLY_LIMIT` if you set it. On the Free plan the cap is unknown (its "starter usage" is not published), so the card shows dollars used without a percentage unless you set `OLLAMA_MONTHLY_LIMIT`.
-- **Reset** - anchored to your account creation day of month at first. Ollama Cloud resets the Free allowance monthly from signup; paid plans reset on the subscription start day. onWatch learns the real day on its own: the first time included usage drops between two polls, that moment is recorded as the reset anchor and used from then on (it survives restarts). Set `OLLAMA_RESET_DAY` only if you want to pin the day explicitly; it disables learning.
-
-Both web search and cloud model calls draw from the same included usage. Snapshots are stored locally in SQLite like every other provider.
-
----
+Snapshots are stored locally in SQLite. Polling itself makes network requests to `ollama.com`.
 
 ## 1. Create an API Key
 
-1. Sign in at https://ollama.com and open https://ollama.com/settings/keys
-2. Create a new API key
-3. Copy the key value
-
-API keys do not expire, but they can be revoked from the same page. Treat the key like a password.
-
----
+1. Sign in at https://ollama.com and open https://ollama.com/settings/keys.
+2. Create a new API key.
+3. Copy the key value. Treat it like a password.
 
 ## 2. Configure onWatch
 
@@ -61,19 +49,19 @@ OLLAMA_API_KEY=your_ollama_cloud_api_key
 
 ### Option B - `onwatch setup`
 
-The wizard checks the key against ollama.com before saving it and shows your plan tier. A rejected key is re-prompted; a network failure keeps the key.
-
 Run the interactive wizard and choose **Ollama Cloud only** (or add it under **Multiple** / **All available**):
 
 ```bash
 onwatch setup
 ```
 
+The wizard checks the key against `ollama.com` and shows the plan if available. It asks again if the key is rejected. For other verification failures it saves the key anyway.
+
 ### Option C - Dashboard
 
-1. Open **Settings → Providers → Ollama Cloud**
-2. Paste your **API Key**
-3. Save
+1. Open **Settings → Providers → Ollama Cloud**.
+2. Paste your **API Key**.
+3. Save.
 
 The provider is opt-in: it only activates once `OLLAMA_API_KEY` is set. Restart onWatch after adding the key:
 
@@ -90,69 +78,54 @@ onwatch --debug
 
 You should see `Ollama API client configured` and the Ollama agent start.
 
----
-
 ## 3. Optional Overrides
 
-These are only needed when the derived values are wrong for your account.
+These settings apply **only** to the monthly included-credit quota. Leave them unset or set them to `0` to use the values returned by `/api/balance`, unless a value is set under **Settings → Providers → Ollama Cloud**. A positive dashboard value takes precedence over the corresponding environment variable.
 
 ```bash
-# Included usage cap in USD (0 = derive from plan)
+# Override the monthly included-credit limit displayed by onWatch (USD)
 OLLAMA_MONTHLY_LIMIT=60
 
-# Reset day of month, 1-31 (0 = account anniversary)
+# Override the monthly reset day (1-31)
 OLLAMA_RESET_DAY=15
 ```
 
-Plan-derived caps (from https://ollama.com/pricing):
-
-| Plan | Included monthly usage (USD) |
-|------|------------------------------|
-| Free | unknown (unpublished "starter usage") |
-| Pro  | 60 |
-| Max  | 300 |
-| Team | 1,000 |
-
-- Set `OLLAMA_MONTHLY_LIMIT` on the Free plan to get a percentage on the card, or to override the plan default.
-- Set `OLLAMA_RESET_DAY` only to pin the reset day explicitly. Without it onWatch starts from your account anniversary and corrects itself after the first observed reset.
-
----
+The example values are not plan defaults. A positive `OLLAMA_MONTHLY_LIMIT` replaces the displayed limit and the denominator for utilization; used credits remain the API allowance minus the API included balance. `OLLAMA_RESET_DAY` replaces the displayed monthly reset with the next occurrence of that day at 00:00 UTC (the last day of the month is used when needed). Neither override changes the balances or period reported by Ollama, and neither affects legacy session or weekly windows.
 
 ## Dashboard
 
-The Ollama Cloud tab shows:
+Depending on the account and available responses, the Ollama Cloud tab shows:
 
-- **Monthly Included Usage** card - dollars used against the resolved cap, with utilization percent and reset countdown (percent is hidden when the cap is unknown)
-- **Per-model requests** - request counts for each model used this month
-- **Extra usage** - pay-as-you-go spend (`activity.cost`) charged beyond the included allowance over the last four weeks
-- Historical chart, billing-cycle history, and burn-rate insights
+- Monthly included-credit usage and reset, or legacy session and weekly usage percentages and resets
+- Request counts and available usage values by model for the `7d` history range
+- Charts, cycle history, and usage-rate insights based on locally recorded snapshots
 
----
+The remaining purchased-credit balance is shown in the insights and exposed as `purchasedBalanceUsd` in onWatch's `GET /api/current?provider=ollama` response. The optional model history is separate from the included-credit period and does not represent extra charges.
 
 ## Security Notes
 
-- The API key is used only as a `Bearer` token against `ollama.com` and is **never logged** (redacted in debug output)
-- Never commit `.env` or paste the key into issue reports / logs
-- All processing stays local on your machine
-
----
+- onWatch sends the API key as a `Bearer` token to `ollama.com` for balance, usage history, and account requests.
+- Snapshots, which may include account and usage information, are stored locally in SQLite. Protect access to the onWatch data directory.
+- Never commit `.env` or paste the key into issue reports or logs.
 
 ## Troubleshooting
 
-### 401 Unauthorized
+### Key rejected
 
-The key is invalid or was revoked. Create a fresh key at https://ollama.com/settings/keys and update `OLLAMA_API_KEY`, then restart onWatch.
+If Ollama returns 401 or 403, check that the key is valid, has the required access, and has not been revoked. Create a fresh key at https://ollama.com/settings/keys if needed, update `OLLAMA_API_KEY`, and restart onWatch.
 
-### Free plan shows no percentage
+### Balance is unavailable
 
-The Free plan cap is not published, so onWatch shows dollars used without a percentage. Set `OLLAMA_MONTHLY_LIMIT` to your known allowance to get a percentage and projections.
+Check the key and network access to `ollama.com`. A failed or unrecognized `/api/balance` response prevents a new snapshot. Review the onWatch logs without sharing your API key.
 
-### Reset day looks wrong
+### Model history or plan is missing
 
-Until the first real reset has been observed, the date is a guess anchored to your account creation day of month. It corrects itself automatically once included usage drops at the true reset. To fix it immediately, set `OLLAMA_RESET_DAY` to the correct day (1-31) and restart onWatch.
+`/api/usage` and `/api/me` are optional. Balance can still update when either request fails. Model history may be delayed or may not contain every model or value.
 
----
+### Monthly reset or limit differs from Ollama
+
+By default onWatch uses the monthly limit and reset from `/api/balance`. Check `OLLAMA_MONTHLY_LIMIT`, `OLLAMA_RESET_DAY`, and the corresponding provider settings in the dashboard. Remove any overrides and restart onWatch to restore the API values. These settings do not apply to legacy session or weekly windows.
 
 ## Related
 
-- Main README environment variable reference
+- [Main README environment variable reference](../README.md)

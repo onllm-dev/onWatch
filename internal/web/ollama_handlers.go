@@ -43,10 +43,14 @@ type ollamaInsightStat struct {
 
 var ollamaQuotaDisplayOrder = map[string]int{
 	"monthly": 1,
+	"session": 2,
+	"weekly":  3,
 }
 
 var ollamaDisplayNames = map[string]string{
 	"monthly": "Monthly Included Usage",
+	"session": "Session Usage",
+	"weekly":  "Weekly Usage",
 }
 
 func ollamaDisplayName(name string) string {
@@ -185,9 +189,7 @@ func (h *Handler) buildOllamaCurrent() map[string]interface{} {
 }
 
 // buildOllamaCurrentOK is buildOllamaCurrent with an explicit storage outcome.
-// readOK is false only when the read that supplied the payload failed. The
-// per-quota read is a refinement, so its failure still leaves the latest
-// snapshot payload intact.
+// All displayed quotas come from the same latest snapshot.
 func (h *Handler) buildOllamaCurrentOK() (response map[string]interface{}, readOK bool, hasData bool) {
 	now := time.Now().UTC()
 	response = map[string]interface{}{
@@ -211,17 +213,44 @@ func (h *Handler) buildOllamaCurrentOK() (response map[string]interface{}, readO
 	response["capturedAt"] = latest.CapturedAt.Format(time.RFC3339)
 	response["plan"] = latest.Plan
 	response["accountName"] = latest.AccountName
-	response["monthlyUsedUsd"] = latest.MonthlyUsedUSD
-	response["monthlyLimitUsd"] = latest.MonthlyLimitUSD
-	response["extraCostUsd"] = latest.ExtraCostUSD
+	for _, quota := range latest.Quotas {
+		if quota.Name == api.OllamaQuotaMonthly {
+			response["monthlyUsedUsd"] = latest.MonthlyUsedUSD
+			response["monthlyLimitUsd"] = latest.MonthlyLimitUSD
+			break
+		}
+	}
+	if latest.PurchasedBalanceUSD != nil {
+		response["purchasedBalanceUsd"] = *latest.PurchasedBalanceUSD
+	}
+	if latest.Usage != nil && latest.Usage.Range != "" {
+		response["modelsRange"] = latest.Usage.Range
+	}
+	if latest.ActivityStart != nil {
+		response["activityStart"] = latest.ActivityStart.Format(time.RFC3339)
+	}
+	if latest.ActivityEnd != nil {
+		response["activityEnd"] = latest.ActivityEnd.Format(time.RFC3339)
+	}
 
+	modelCosts := make(map[string]*float64)
+	if latest.Usage != nil {
+		for _, group := range latest.Usage.Totals.Groups {
+			modelCosts[group.Model] = group.UsageUSD
+		}
+	}
 	models := make([]interface{}, 0, len(latest.Models))
 	for _, m := range latest.Models {
-		models = append(models, map[string]interface{}{
+		model := map[string]interface{}{
 			"name":         m.Name,
 			"requestCount": m.RequestCount,
-			"cost":         m.Cost,
-		})
+		}
+		if cost := modelCosts[m.Name]; cost != nil {
+			model["cost"] = *cost
+		} else if latest.Usage == nil && m.Cost != 0 {
+			model["cost"] = m.Cost
+		}
+		models = append(models, model)
 	}
 	response["models"] = models
 
@@ -240,7 +269,9 @@ func (h *Handler) buildOllamaCurrentOK() (response map[string]interface{}, readO
 			"isStale":       age > 30*time.Minute,
 		}
 		if q.Limit == 0 {
-			qMap["limitUnknown"] = true
+			knownZero := q.Name == api.OllamaQuotaMonthly && latest.Balance != nil && latest.Balance.Included.AllowanceUSD != nil
+			qMap["limitUnknown"] = !knownZero
+			qMap["utilizationUnknown"] = true
 		}
 		if q.ResetsAt != nil {
 			timeUntilReset := time.Until(*q.ResetsAt)
@@ -257,34 +288,15 @@ func (h *Handler) buildOllamaCurrentOK() (response map[string]interface{}, readO
 		return qMap
 	}
 
-	latestPerQuota, err := h.store.QueryOllamaLatestPerQuota()
-	if err != nil || len(latestPerQuota) == 0 {
-		for _, q := range latest.Quotas {
-			response["quotas"] = append(response["quotas"].([]interface{}), quotaFromLatest(q, latest.CapturedAt))
-		}
-		applyDisplayModeToResponse(response, h.getDisplayMode("ollama"))
-		return response, true, hasData
-	}
-
-	sort.SliceStable(latestPerQuota, func(i, j int) bool {
-		left := ollamaQuotaOrder(latestPerQuota[i].Name)
-		right := ollamaQuotaOrder(latestPerQuota[j].Name)
-		if left != right {
-			return left < right
-		}
-		return latestPerQuota[i].Name < latestPerQuota[j].Name
+	// The store returns quotas by name, which the stable sort keeps for ties.
+	latestQuotas := append([]api.OllamaQuota(nil), latest.Quotas...)
+	sort.SliceStable(latestQuotas, func(i, j int) bool {
+		return ollamaQuotaOrder(latestQuotas[i].Name) < ollamaQuotaOrder(latestQuotas[j].Name)
 	})
 
-	var quotas []interface{}
-	for _, q := range latestPerQuota {
-		quotas = append(quotas, quotaFromLatest(api.OllamaQuota{
-			Name:        q.Name,
-			Used:        q.Used,
-			Limit:       q.Limit,
-			Utilization: q.Utilization,
-			Format:      api.OllamaQuotaFormat(q.Format),
-			ResetsAt:    q.ResetsAt,
-		}, q.CapturedAt))
+	quotas := make([]interface{}, 0, len(latestQuotas))
+	for _, q := range latestQuotas {
+		quotas = append(quotas, quotaFromLatest(q, latest.CapturedAt))
 	}
 	response["quotas"] = quotas
 	applyDisplayModeToResponse(response, h.getDisplayMode("ollama"))
@@ -322,7 +334,7 @@ func (h *Handler) historyOllama(w http.ResponseWriter, r *http.Request) {
 		start = now.Add(-7 * 24 * time.Hour)
 	}
 
-	snapshots, err := h.store.QueryOllamaRange(start, now, 200)
+	snapshots, err := h.store.QueryOllamaRangeSampled(start, now)
 	if err != nil {
 		h.logger.Error("failed to query Ollama history", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query history")
@@ -349,6 +361,9 @@ func (h *Handler) historyOllama(w http.ResponseWriter, r *http.Request) {
 			}
 			if q.ResetsAt != nil {
 				qMap["resetsAt"] = q.ResetsAt.Format(time.RFC3339)
+			}
+			if q.Limit == 0 {
+				qMap["utilizationUnknown"] = true
 			}
 			entry.Quotas = append(entry.Quotas, qMap)
 		}
@@ -475,8 +490,23 @@ func (h *Handler) buildOllamaSummaryMap() map[string]interface{} {
 		return map[string]interface{}{}
 	}
 
+	latest, err := h.store.QueryLatestOllama()
+	if err != nil {
+		h.logger.Error("failed to query latest Ollama snapshot", "error", err)
+		return map[string]interface{}{}
+	}
+	currentQuotas := make(map[string]bool)
+	if latest != nil {
+		for _, quota := range latest.Quotas {
+			currentQuotas[quota.Name] = true
+		}
+	}
+
 	result := make(map[string]interface{})
 	for _, name := range quotaNames {
+		if !currentQuotas[name] {
+			continue
+		}
 		summary, err := h.ollamaTracker.UsageSummary(name)
 		if err != nil || summary == nil {
 			continue
@@ -524,10 +554,10 @@ func (h *Handler) buildOllamaInsights(hidden map[string]bool, _ time.Duration) o
 		})
 	}
 
-	if latest.ExtraCostUSD > 0 {
+	if latest.PurchasedBalanceUSD != nil {
 		resp.Stats = append(resp.Stats, ollamaInsightStat{
-			Label: "Extra Usage",
-			Value: fmt.Sprintf("$%.2f", latest.ExtraCostUSD),
+			Label: "Purchased Credits",
+			Value: fmt.Sprintf("$%.2f", *latest.PurchasedBalanceUSD),
 		})
 	}
 
@@ -546,8 +576,14 @@ func (h *Handler) buildOllamaInsights(hidden map[string]bool, _ time.Duration) o
 		}
 		value := fmt.Sprintf("%d req", m.RequestCount)
 		sub := ""
+		if latest.Usage != nil && latest.Usage.Range == "7d" {
+			sub = "Last 7 days"
+		}
 		if m.Cost > 0 {
-			sub = fmt.Sprintf("$%.2f", m.Cost)
+			if sub != "" {
+				sub += " · "
+			}
+			sub += fmt.Sprintf("$%.2f", m.Cost)
 		}
 		resp.Stats = append(resp.Stats, ollamaInsightStat{
 			Label:    m.Name,
@@ -576,7 +612,7 @@ func (h *Handler) buildOllamaInsights(hidden map[string]bool, _ time.Duration) o
 		}
 	}
 
-	preferredQuotas := []string{"monthly"}
+	preferredQuotas := []string{"monthly", "session", "weekly"}
 	selected := make([]api.OllamaQuota, 0, len(preferredQuotas))
 	for _, name := range preferredQuotas {
 		for _, quota := range quotas {
