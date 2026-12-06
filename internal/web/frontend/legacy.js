@@ -256,6 +256,7 @@ Object.assign(globalThis, {
   escapeHtml,
   fetchCycles,
   getQuotaDisplayName,
+  legendLabelOptions,
   openProviderSettingsModal,
   renderAnthropicQuotaCards,
   renderAntigravityQuotaCards,
@@ -2974,8 +2975,8 @@ async function loadAntigravityModalChart(groupKey) {
         maintainAspectRatio: false,
         plugins: { legend: { display: false } },
         scales: {
-          x: { type: 'time', time: { unit: timeUnit, displayFormats: { minute: 'HH:mm', hour: ['7d', '30d', '15d', '24h', '3d'].includes(rangeKey) ? 'MMM d, HH:mm' : 'HH:mm', day: 'MMM d' } }, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text, maxTicksLimit: 6, source: 'auto' }, title: { display: true, text: 'Time' } },
-          y: { beginAtZero: true, max: 100, title: { display: true, text: 'Usage %' } }
+          x: { type: 'time', time: { unit: timeUnit, displayFormats: { minute: 'HH:mm', hour: ['7d', '30d', '15d', '24h', '3d'].includes(rangeKey) ? 'MMM d, HH:mm' : 'HH:mm', day: 'MMM d' } }, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text, maxTicksLimit: 6, source: 'auto' }, title: { display: true, text: 'Time', color: colors.text } },
+          y: { beginAtZero: true, max: 100, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text }, title: { display: true, text: 'Usage %', color: colors.text } }
         }
       }
     });
@@ -6116,7 +6117,7 @@ async function renderMultiAccountChart(provider, range, requestSeq) {
       maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { labels: { color: colors.text, usePointStyle: true, boxWidth: 8 } },
+        legend: { labels: legendLabelOptions(colors) },
         tooltip: {
           mode: 'index', intersect: false,
           backgroundColor: colors.surfaceContainer || '#1E1E1E',
@@ -6735,6 +6736,25 @@ const crosshairPlugin = {
 
 // ── Chart Init & Update ──
 
+// Chart.js draws a point-style legend marker with radius boxHeight * sqrt(2) / 2,
+// and boxHeight defaults to the font size (12px), so with boxWidth 8 the circle
+// was ~17px wide in an 8px slot and ran into its label. boxHeight 6 keeps the
+// circle inside the box, which leaves Chart.js's half-font gap before the text;
+// padding spaces the items apart.
+function legendLabelOptions(colors) {
+  return { color: colors.text, usePointStyle: true, boxWidth: 8, boxHeight: 6, padding: 16 };
+}
+
+// Axis maxima Chart.js can split into even ticks: with its default 10 spaces it
+// steps by niceNum(max / 10) (1, 2 or 5 x 10^n), so 75 ends 0..70 then a stray 75.
+const NICE_AXIS_STEPS = [1, 1.2, 1.4, 1.6, 1.8, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10];
+
+function niceAxisMax(value) {
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  const step = NICE_AXIS_STEPS.find(s => s * magnitude >= value - 1e-9) || 10;
+  return Number((step * magnitude).toPrecision(12));
+}
+
 function computeYMax(datasets, chart, options = {}) {
   // Filter out hidden datasets - check both ds.hidden and chart metadata visibility
   const visibleDatasets = datasets.filter((ds, i) => {
@@ -6761,10 +6781,10 @@ function computeYMax(datasets, chart, options = {}) {
   if (maxVal <= 0) return 10;
   if (maxVal < 5) return 10;
   
-  // Add 30% headroom above the max value for better visualization
-  // Round up to nearest 5 for cleaner axis labels
+  // Add 30% headroom above the max value for better visualization, then round
+  // up to a maximum the axis divides into even ticks.
   const paddedMax = maxVal * 1.3;
-  const yMax = Math.min(Math.max(Math.ceil(paddedMax / 5) * 5, 10), cap);
+  const yMax = Math.min(Math.max(niceAxisMax(paddedMax), 10), cap);
 
   return yMax;
 }
@@ -6862,7 +6882,7 @@ function initChart() {
       interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: {
-          labels: { color: colors.text, usePointStyle: true, boxWidth: 8 },
+          labels: legendLabelOptions(colors),
           onClick: function(e, legendItem, legend) {
             // Default toggle behavior
             const index = legendItem.datasetIndex;
@@ -9242,7 +9262,7 @@ function buildChartOptions(colors, yMax, range) {
     maintainAspectRatio: false,
     interaction: { mode: 'index', intersect: false },
     plugins: {
-      legend: { labels: { color: colors.text, usePointStyle: true, boxWidth: 8 } },
+      legend: { labels: legendLabelOptions(colors) },
       tooltip: {
         mode: 'index', intersect: false,
         backgroundColor: colors.surfaceContainer || '#1E1E1E',

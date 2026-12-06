@@ -227,6 +227,7 @@
     escapeHtml,
     fetchCycles,
     getQuotaDisplayName,
+    legendLabelOptions,
     openProviderSettingsModal,
     renderAnthropicQuotaCards,
     renderAntigravityQuotaCards,
@@ -2561,8 +2562,8 @@
           maintainAspectRatio: false,
           plugins: { legend: { display: false } },
           scales: {
-            x: { type: "time", time: { unit: timeUnit, displayFormats: { minute: "HH:mm", hour: ["7d", "30d", "15d", "24h", "3d"].includes(rangeKey) ? "MMM d, HH:mm" : "HH:mm", day: "MMM d" } }, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text, maxTicksLimit: 6, source: "auto" }, title: { display: true, text: "Time" } },
-            y: { beginAtZero: true, max: 100, title: { display: true, text: "Usage %" } }
+            x: { type: "time", time: { unit: timeUnit, displayFormats: { minute: "HH:mm", hour: ["7d", "30d", "15d", "24h", "3d"].includes(rangeKey) ? "MMM d, HH:mm" : "HH:mm", day: "MMM d" } }, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text, maxTicksLimit: 6, source: "auto" }, title: { display: true, text: "Time", color: colors.text } },
+            y: { beginAtZero: true, max: 100, grid: { color: colors.grid, drawBorder: false }, ticks: { color: colors.text }, title: { display: true, text: "Usage %", color: colors.text } }
           }
         }
       });
@@ -5302,7 +5303,7 @@
         maintainAspectRatio: false,
         interaction: { mode: "index", intersect: false },
         plugins: {
-          legend: { labels: { color: colors.text, usePointStyle: true, boxWidth: 8 } },
+          legend: { labels: legendLabelOptions(colors) },
           tooltip: {
             mode: "index",
             intersect: false,
@@ -5785,6 +5786,15 @@
       ctx.restore();
     }
   };
+  function legendLabelOptions(colors) {
+    return { color: colors.text, usePointStyle: true, boxWidth: 8, boxHeight: 6, padding: 16 };
+  }
+  var NICE_AXIS_STEPS = [1, 1.2, 1.4, 1.6, 1.8, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10];
+  function niceAxisMax(value) {
+    const magnitude = 10 ** Math.floor(Math.log10(value));
+    const step = NICE_AXIS_STEPS.find((s) => s * magnitude >= value - 1e-9) || 10;
+    return Number((step * magnitude).toPrecision(12));
+  }
   function computeYMax(datasets, chart, options = {}) {
     const visibleDatasets = datasets.filter((ds, i) => {
       if (ds.hidden) return false;
@@ -5803,7 +5813,7 @@
     if (maxVal <= 0) return 10;
     if (maxVal < 5) return 10;
     const paddedMax = maxVal * 1.3;
-    const yMax = Math.min(Math.max(Math.ceil(paddedMax / 5) * 5, 10), cap);
+    const yMax = Math.min(Math.max(niceAxisMax(paddedMax), 10), cap);
     return yMax;
   }
   function initChart() {
@@ -5870,7 +5880,7 @@
         interaction: { mode: "index", intersect: false },
         plugins: {
           legend: {
-            labels: { color: colors.text, usePointStyle: true, boxWidth: 8 },
+            labels: legendLabelOptions(colors),
             onClick: function(e, legendItem, legend) {
               const index = legendItem.datasetIndex;
               const ci = legend.chart;
@@ -7807,7 +7817,7 @@
       maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
       plugins: {
-        legend: { labels: { color: colors.text, usePointStyle: true, boxWidth: 8 } },
+        legend: { labels: legendLabelOptions(colors) },
         tooltip: {
           mode: "index",
           intersect: false,

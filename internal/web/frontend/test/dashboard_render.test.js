@@ -287,3 +287,35 @@ describe('cycle tables', () => {
   });
 });
 
+describe('charts', () => {
+  // Chart.js steps a linear axis by niceNum(range / 10); an explicit max that is
+  // not a multiple of that step leaves a short last interval (70, 75).
+  function chartJsStep(max) {
+    const range = max / 10;
+    const magnitude = 10 ** Math.floor(Math.log10(range));
+    const fraction = range / magnitude;
+    return (fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10) * magnitude;
+  }
+
+  it('picks axis maxima with even ticks and keeps the headroom tight', () => {
+    for (let peak = 5; peak <= 77; peak += 0.5) {
+      const max = computeYMax([{ data: [peak] }], null);
+      const steps = max / chartJsStep(max);
+      expect(Math.abs(steps - Math.round(steps))).toBeLessThan(1e-9);
+      expect(max).toBeGreaterThanOrEqual(Math.min(peak * 1.3, 100) - 1e-9);
+    }
+    expect(computeYMax([{ data: [55] }], null)).toBe(80);
+    expect(computeYMax([{ data: [40] }], null)).toBe(60);
+    expect(computeYMax([{ data: [90] }], null)).toBe(100);
+    expect(computeYMax([{ data: [12345] }], null, { cap: false })).toBe(18000);
+  });
+
+  it('keeps the legend circle inside its box', () => {
+    const labels = legendLabelOptions({ text: '#fff' });
+    expect(labels.usePointStyle).toBe(true);
+    // Chart.js draws the point with radius boxHeight * sqrt(2) / 2.
+    expect(labels.boxHeight * Math.SQRT2).toBeLessThanOrEqual(labels.boxWidth + 0.5);
+    expect(labels).not.toHaveProperty('boxPadding');
+  });
+});
+
