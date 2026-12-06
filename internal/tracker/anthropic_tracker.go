@@ -17,7 +17,12 @@ type AnthropicTracker struct {
 	logger     *slog.Logger
 	lastValues map[string]float64 // quota_name -> last utilization %
 	lastResets map[string]string  // quota_name -> last resets_at string
-	hasLast    bool
+	// lastCaptured is the capturedAt of the newest sample processed per quota.
+	// Statusline samples carry the file mtime and API samples the poll time,
+	// and the agent re-submits the unchanged statusline sample every poll, so
+	// an older sample can arrive after a newer one. It must be skipped.
+	lastCaptured map[string]time.Time
+	hasLast      bool
 
 	onReset func(quotaName string) // called when a quota reset is detected
 }
@@ -48,10 +53,11 @@ func NewAnthropicTracker(store *store.Store, logger *slog.Logger) *AnthropicTrac
 		logger = slog.Default()
 	}
 	return &AnthropicTracker{
-		store:      store,
-		logger:     logger,
-		lastValues: make(map[string]float64),
-		lastResets: make(map[string]string),
+		store:        store,
+		logger:       logger,
+		lastValues:   make(map[string]float64),
+		lastResets:   make(map[string]string),
+		lastCaptured: make(map[string]time.Time),
 	}
 }
 
@@ -79,6 +85,18 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 	if err != nil {
 		return fmt.Errorf("failed to query active cycle: %w", err)
 	}
+
+	// Skip a sample older than one already processed, or older than the active
+	// cycle (which also covers a restart, when lastCaptured is empty). Read as
+	// current, a pre-reset sample's old resets_at looks like another reset and
+	// reopens the previous window, and a lower stale value inflates the delta.
+	if last, ok := t.lastCaptured[quotaName]; ok && capturedAt.Before(last) {
+		return nil
+	}
+	if cycle != nil && capturedAt.Before(cycle.CycleStart) {
+		return nil
+	}
+	t.lastCaptured[quotaName] = capturedAt
 
 	if cycle == nil {
 		// First snapshot for this quota -- create new cycle
