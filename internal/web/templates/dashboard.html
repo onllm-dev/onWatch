@@ -683,11 +683,17 @@
                 <table class="data-table" id="cycles-table">
                     <thead id="cycles-thead">
                         <tr>
+                            {{/* Every provider here but OpenRouter loads logging history (fetchCycles), so start with its columns. */}}
+                            {{if eq .CurrentProvider "openrouter"}}
                             <th data-sort-key="id" role="button" tabindex="0">Cycle <span class="sort-arrow"></span></th>
                             <th data-sort-key="start" role="button" tabindex="0">Start <span class="sort-arrow"></span></th>
                             <th data-sort-key="end" role="button" tabindex="0">End <span class="sort-arrow"></span></th>
                             <th data-sort-key="duration" role="button" tabindex="0">Duration <span class="sort-arrow"></span></th>
                             <th data-sort-key="totalDelta" role="button" tabindex="0">Total Δ <span class="sort-arrow"></span></th>
+                            {{else}}
+                            <th data-sort-key="id" role="button" tabindex="0"># <span class="sort-arrow"></span></th>
+                            <th data-sort-key="start" role="button" tabindex="0">Time <span class="sort-arrow"></span></th>
+                            {{end}}
                         </tr>
                     </thead>
                     <tbody id="cycles-tbody">

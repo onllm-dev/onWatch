@@ -1383,6 +1383,11 @@ const minimaxDisplayNames = {
   'weekly_Image': 'Weekly Image',
   'weekly_Music': 'Weekly Music',
   'weekly_Speech': 'Weekly Speech',
+  // The cards and logging history key weekly pools as "wkly_" + pool name.
+  'wkly_Coding': 'Weekly Coding',
+  'wkly_Image': 'Weekly Image',
+  'wkly_Music': 'Weekly Music',
+  'wkly_Speech': 'Weekly Speech',
 };
 
 const minimaxChartColorMap = {
@@ -1602,6 +1607,12 @@ function getQuotaDisplayName(quotaKey, provider) {
     if (override) return override;
   }
   if (isAnthropicPerModelWeekly(quotaKey)) return anthropicQuotaLabel(quotaKey);
+  if (provider === 'minimax') {
+    if (minimaxDisplayNames[quotaKey]) return minimaxDisplayNames[quotaKey];
+    // A pool the map does not know is named after its first model.
+    const weekly = /^wkly_(.+)$/.exec(quotaKey);
+    if (weekly) return `Weekly ${minimaxDisplayNames[weekly[1]] || weekly[1]}`;
+  }
   // Fall back to generic display name
   return overviewQuotaDisplayNames[quotaKey] || quotaKey;
 };
@@ -9418,6 +9429,7 @@ async function fetchCycles() {
     const dynamicLimit = Math.min(50000, rangeDays * 24 * 60);
     const accountParam = provider === 'codex' ? codexAccountParam() : provider === 'minimax' ? minimaxAccountParam() : provider === 'alibaba' ? alibabaAccountParam() : '';
     const url = `/api/logging-history?provider=${provider}&limit=${dynamicLimit}&range=${rangeDays}${accountParam}`;
+    const dataKey = `${provider}${accountParam}`;
     try {
       const res = await authFetch(url);
       if (!res.ok) throw new Error('Failed to fetch logging history');
@@ -9438,9 +9450,24 @@ async function fetchCycles() {
       if (isBalanceProvider(requestProvider)) State.balanceCurrency = data.currency || '';
       State.cyclesPage = 1;
       State.isLoggingHistory = true;
+      State.cyclesDataKey = dataKey;
+      State.cyclesFetchFailed = false;
       renderCyclesTable();
     } catch (err) {
-      // logging history fetch error - table shows empty state
+      // Still switch to the logging-history columns: the server-rendered
+      // fallback has cycle columns. Keep the last rows of this provider and
+      // account (stale beats blank), never another account's.
+      if (State.cyclesRequestSeq !== requestSeq) return;
+      if (getCurrentProvider() !== requestProvider) return;
+      if (requestProvider === 'codex' && State.codexAccount !== requestAccount) return;
+      if (State.cyclesRange !== requestRange) return;
+      if (State.cyclesDataKey !== dataKey) {
+        State.allCyclesData = [];
+        State.cyclesQuotaNames = [];
+      }
+      State.isLoggingHistory = true;
+      State.cyclesFetchFailed = true;
+      renderCyclesTable();
     }
     return;
   }
@@ -9709,7 +9736,7 @@ function renderCyclesTable() {
 
   if (pageData.length === 0) {
     const emptyMsg = isLoggingHistory
-      ? (provider === 'cursor' ? 'No Cursor usage samples in this range.' : 'No logging data in this range.')
+      ? (State.cyclesFetchFailed ? 'Could not load logging history. Retrying on the next refresh.' : provider === 'cursor' ? 'No Cursor usage samples in this range.' : 'No logging data in this range.')
       : (provider === 'cursor' ? 'No Cursor billing-cycle samples in this range.' : 'No polling data in this range.');
     tbody.innerHTML = `<tr><td colspan="${colCount}" class="empty-state">${emptyMsg}</td></tr>`;
   } else {

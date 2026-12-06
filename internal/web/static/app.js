@@ -1135,7 +1135,12 @@
     "weekly_Coding": "Weekly Coding",
     "weekly_Image": "Weekly Image",
     "weekly_Music": "Weekly Music",
-    "weekly_Speech": "Weekly Speech"
+    "weekly_Speech": "Weekly Speech",
+    // The cards and logging history key weekly pools as "wkly_" + pool name.
+    "wkly_Coding": "Weekly Coding",
+    "wkly_Image": "Weekly Image",
+    "wkly_Music": "Weekly Music",
+    "wkly_Speech": "Weekly Speech"
   };
   var minimaxChartColorMap = {
     "Coding": { border: "#F97316", bg: "rgba(249, 115, 22, 0.08)" },
@@ -1341,6 +1346,11 @@
       if (override) return override;
     }
     if (isAnthropicPerModelWeekly(quotaKey)) return anthropicQuotaLabel(quotaKey);
+    if (provider === "minimax") {
+      if (minimaxDisplayNames[quotaKey]) return minimaxDisplayNames[quotaKey];
+      const weekly = /^wkly_(.+)$/.exec(quotaKey);
+      if (weekly) return `Weekly ${minimaxDisplayNames[weekly[1]] || weekly[1]}`;
+    }
     return overviewQuotaDisplayNames[quotaKey] || quotaKey;
   }
   var peakProviderMeta = {
@@ -7950,6 +7960,7 @@
       const dynamicLimit = Math.min(5e4, rangeDays * 24 * 60);
       const accountParam = provider === "codex" ? codexAccountParam() : provider === "minimax" ? minimaxAccountParam() : provider === "alibaba" ? alibabaAccountParam() : "";
       const url2 = `/api/logging-history?provider=${provider}&limit=${dynamicLimit}&range=${rangeDays}${accountParam}`;
+      const dataKey = `${provider}${accountParam}`;
       try {
         const res = await authFetch(url2);
         if (!res.ok) throw new Error("Failed to fetch logging history");
@@ -7969,8 +7980,21 @@
         if (isBalanceProvider(requestProvider)) State.balanceCurrency = data.currency || "";
         State.cyclesPage = 1;
         State.isLoggingHistory = true;
+        State.cyclesDataKey = dataKey;
+        State.cyclesFetchFailed = false;
         renderCyclesTable();
       } catch (err) {
+        if (State.cyclesRequestSeq !== requestSeq) return;
+        if (getCurrentProvider() !== requestProvider) return;
+        if (requestProvider === "codex" && State.codexAccount !== requestAccount) return;
+        if (State.cyclesRange !== requestRange) return;
+        if (State.cyclesDataKey !== dataKey) {
+          State.allCyclesData = [];
+          State.cyclesQuotaNames = [];
+        }
+        State.isLoggingHistory = true;
+        State.cyclesFetchFailed = true;
+        renderCyclesTable();
       }
       return;
     }
@@ -8211,7 +8235,7 @@
     };
     const colCount = (showAccount ? 1 : 0) + (isLoggingHistory ? 2 + quotaNames2.length : 5 + quotaNames2.length);
     if (pageData.length === 0) {
-      const emptyMsg = isLoggingHistory ? provider === "cursor" ? "No Cursor usage samples in this range." : "No logging data in this range." : provider === "cursor" ? "No Cursor billing-cycle samples in this range." : "No polling data in this range.";
+      const emptyMsg = isLoggingHistory ? State.cyclesFetchFailed ? "Could not load logging history. Retrying on the next refresh." : provider === "cursor" ? "No Cursor usage samples in this range." : "No logging data in this range." : provider === "cursor" ? "No Cursor billing-cycle samples in this range." : "No polling data in this range.";
       tbody.innerHTML = `<tr><td colspan="${colCount}" class="empty-state">${emptyMsg}</td></tr>`;
     } else {
       tbody.innerHTML = pageData.map((row) => {

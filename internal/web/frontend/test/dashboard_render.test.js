@@ -205,3 +205,56 @@ describe('insight cards', () => {
   });
 });
 
+describe('MiniMax logging history', () => {
+  function stubFetch(ok, body = {}) {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok, status: ok ? 200 : 500, json: async () => body })));
+  }
+
+  function prepare() {
+    showProvider('minimax');
+    tableElements();
+    // The server-rendered fallback the page starts from.
+    document.getElementById('cycles-thead').innerHTML = '<tr><th>Cycle</th><th>Start</th><th>End</th></tr>';
+    const section = document.createElement('section');
+    section.id = 'cycles-section';
+    document.body.append(section);
+    Object.assign(State, {
+      cyclesRange: 3 * 24 * 60 * 60 * 1000,
+      cyclesPage: 1,
+      cyclesPageSize: 10,
+      cyclesBucket: 1,
+      isLoggingHistory: false,
+    });
+  }
+
+  it('names the weekly pools the API keys as wkly_<pool>', () => {
+    expect(getQuotaDisplayName('wkly_Coding', 'minimax')).toBe('Weekly Coding');
+    expect(getQuotaDisplayName('wkly_Speech', 'minimax')).toBe('Weekly Speech');
+    expect(getQuotaDisplayName('Image', 'minimax')).toBe('Image');
+    expect(getQuotaDisplayName('wkly_MiniMax-Future', 'minimax')).toBe('Weekly MiniMax-Future');
+  });
+
+  it('shows the logging-history columns when the request fails', async () => {
+    prepare();
+    stubFetch(false);
+    await fetchCycles();
+    const head = document.getElementById('cycles-thead').textContent;
+    expect(head).toContain('Time');
+    expect(head).not.toContain('End');
+    expect(document.getElementById('cycles-tbody').textContent).toContain('Could not load logging history');
+  });
+
+  it('keeps the last rows of the same account when a refresh fails', async () => {
+    prepare();
+    stubFetch(true, { logs: [{ id: 7, capturedAt: AT, crossQuotas: [{ name: 'wkly_Coding', value: 1, limit: 10, percent: 10 }] }], quotaNames: ['wkly_Coding'] });
+    await fetchCycles();
+    expect(document.getElementById('cycles-thead').textContent).toContain('Weekly Coding');
+
+    stubFetch(false);
+    await fetchCycles();
+    const body = document.getElementById('cycles-tbody').textContent;
+    expect(body).toContain('7');
+    expect(body).not.toContain('Could not load');
+  });
+});
+
