@@ -119,6 +119,11 @@ var anthropicStarterStrippedEnv = map[string]bool{
 	"CLAUDE_CODE_USE_VERTEX":                   true,
 	"CLAUDE_CODE_USE_FOUNDRY":                  true,
 	"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": true,
+	// The auto-starter belongs to the System default Claude login, the one
+	// whose tokens onWatch manages. An onWatch started from a shell with
+	// another login's config dir (orca sets one per account) would otherwise
+	// start that login's window and spend its quota.
+	"CLAUDE_CONFIG_DIR": true,
 }
 
 // anthropicStarterNestedEnv are set by Claude Code in the shells it runs. An
@@ -274,11 +279,13 @@ var anthropicStarterWaitDelay = 5 * time.Second
 // outside any project: the user's settings and the machine-wide managed
 // settings. Project settings do not apply, because the turn runs in an empty
 // folder.
+//
+// The starter runs without CLAUDE_CONFIG_DIR (it belongs to the System default
+// login), so these are the default config dir's files whatever the daemon's
+// own environment says.
 func claudeSettingsFiles() []string {
 	var files []string
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		files = append(files, filepath.Join(dir, "settings.json"), filepath.Join(dir, ".claude.json"))
-	} else if home, err := os.UserHomeDir(); err == nil {
+	if home, err := os.UserHomeDir(); err == nil {
 		// ~/.claude.json is Claude Code's own state, where a Console
 		// login keeps its API key.
 		files = append(files, filepath.Join(home, ".claude", "settings.json"), filepath.Join(home, ".claude.json"))

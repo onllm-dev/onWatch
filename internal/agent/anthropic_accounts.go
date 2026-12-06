@@ -1,0 +1,358 @@
+package agent
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/onllm-dev/onwatch/v2/internal/api"
+	"github.com/onllm-dev/onwatch/v2/internal/store"
+	"github.com/onllm-dev/onwatch/v2/internal/tracker"
+)
+
+// AnthropicAccountRouter attributes statusline samples to the Claude login
+// that produced them, and records samples for logins other than the System
+// default.
+//
+// Every Claude Code session runs the onWatch statusline hook, whichever login
+// it uses (orca and CLAUDE_CONFIG_DIR give each login its own config dir), so
+// one statusline file can hold any account's rate limits. The payload carries
+// transcript_path, which lives under that session's config dir; the dir's
+// .claude.json names the login. Attribution is by that identity, never by
+// guesswork: a sample whose transcript or login cannot be read is dropped
+// (errUnattributable). Only a payload with no transcript_path at all, which
+// predates multi-account, goes to the System default as it always did. The
+// daemon's own CLAUDE_CONFIG_DIR is never consulted: it says nothing about
+// the session that wrote the sample.
+//
+// Other logins are recorded read-only from their statusline samples: onWatch
+// never refreshes or writes their credentials.
+type AnthropicAccountRouter struct {
+	store  *store.Store
+	logger *slog.Logger
+
+	defaultDir string // canonical ~/.claude
+	homeDir    string
+
+	mu            sync.Mutex
+	identities    map[string]*claudeIdentityCache // config dir -> identity
+	defaultSynced claudeIdentity                  // default identity last written to the store
+	trackers      map[int64]*tracker.AnthropicTracker
+	lastMtime     map[int64]time.Time
+	reorder       time.Duration
+}
+
+// errUnattributable reports a sample whose Claude login cannot be determined.
+// It is skipped, never stored under a guessed account.
+var errUnattributable = errors.New("statusline sample cannot be attributed to a Claude login")
+
+type claudeIdentityCache struct {
+	mtime    time.Time
+	size     int64
+	identity claudeIdentity
+}
+
+// claudeIdentity is who is signed in to one config dir. It never holds a
+// secret or an email address.
+type claudeIdentity struct {
+	ExternalID string // oauthAccount.accountUuid, or "dir:<hash>" without one
+	Label      string
+}
+
+// claudeIdentityMaxBytes caps the .claude.json read. A larger file is treated
+// as unreadable rather than parsed truncated.
+const claudeIdentityMaxBytes = 8 << 20
+
+// NewAnthropicAccountRouter returns a router for this machine's Claude logins.
+func NewAnthropicAccountRouter(st *store.Store, logger *slog.Logger) *AnthropicAccountRouter {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	home, _ := os.UserHomeDir()
+	r := &AnthropicAccountRouter{
+		store:      st,
+		logger:     logger,
+		homeDir:    home,
+		identities: map[string]*claudeIdentityCache{},
+		trackers:   map[int64]*tracker.AnthropicTracker{},
+		lastMtime:  map[int64]time.Time{},
+		reorder:    statuslineStalenessDefault,
+	}
+	if home != "" {
+		r.defaultDir = canonicalDir(filepath.Join(home, ".claude"))
+	}
+	return r
+}
+
+// canonicalDir resolves symlinks so two spellings of one dir compare equal.
+func canonicalDir(dir string) string {
+	dir = filepath.Clean(dir)
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	return dir
+}
+
+// claudeConfigDirFromTranscript returns the config dir a session transcript
+// belongs to: transcripts live at <configDir>/projects/<project>/<id>.jsonl,
+// so it is the parent of the nearest ancestor named "projects". It reports
+// false when there is no such ancestor or the dir does not exist.
+func claudeConfigDirFromTranscript(transcriptPath string) (string, bool) {
+	if transcriptPath == "" {
+		return "", false
+	}
+	p := filepath.Clean(transcriptPath)
+	for {
+		parent := filepath.Dir(p)
+		if parent == p {
+			return "", false
+		}
+		if filepath.Base(parent) == "projects" {
+			dir := filepath.Dir(parent)
+			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+				return "", false
+			}
+			return canonicalDir(dir), true
+		}
+		p = parent
+	}
+}
+
+// identityFile is where Claude Code keeps a config dir's login: ~/.claude.json
+// for the default dir, <dir>/.claude.json for any other.
+func (r *AnthropicAccountRouter) identityFile(dir string) string {
+	if dir == r.defaultDir && r.homeDir != "" {
+		return filepath.Join(r.homeDir, ".claude.json")
+	}
+	return filepath.Join(dir, ".claude.json")
+}
+
+// identity returns who is signed in to dir. The file is stat'ed on every call,
+// so a /login switch is seen by the next sample, and parsed again only when
+// its mtime or size changed. A file that exists but cannot be read or parsed
+// (mid-write, oversized) keeps the last known identity; with none known it
+// reports false.
+func (r *AnthropicAccountRouter) identity(dir string) (claudeIdentity, bool) {
+	cached := r.identities[dir]
+	path := r.identityFile(dir)
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		id := dirIdentity(dir)
+		r.identities[dir] = &claudeIdentityCache{identity: id}
+		return id, true
+	}
+	if err == nil && cached != nil && info.ModTime().Equal(cached.mtime) && info.Size() == cached.size {
+		return cached.identity, true
+	}
+	var id claudeIdentity
+	if err == nil {
+		id, err = readClaudeIdentity(path, dir)
+	}
+	if err != nil {
+		if cached != nil {
+			return cached.identity, true
+		}
+		return claudeIdentity{}, false
+	}
+	r.identities[dir] = &claudeIdentityCache{mtime: info.ModTime(), size: info.Size(), identity: id}
+	return id, true
+}
+
+// readClaudeIdentity reads oauthAccount from a .claude.json. Without one the
+// dir itself is the identity, so the account is still kept apart rather than
+// merged into another. An unreadable, oversized or malformed file is an error,
+// never a dir identity: that would invent an account.
+func readClaudeIdentity(path, dir string) (claudeIdentity, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return claudeIdentity{}, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, claudeIdentityMaxBytes+1))
+	f.Close()
+	if err != nil {
+		return claudeIdentity{}, err
+	}
+	if len(data) > claudeIdentityMaxBytes {
+		return claudeIdentity{}, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), claudeIdentityMaxBytes)
+	}
+	var doc struct {
+		OAuthAccount *struct {
+			AccountUUID               string `json:"accountUuid"`
+			DisplayName               string `json:"displayName"`
+			FullName                  string `json:"fullName"`
+			OrganizationRateLimitTier string `json:"organizationRateLimitTier"`
+			UserRateLimitTier         string `json:"userRateLimitTier"`
+			SeatTier                  string `json:"seatTier"`
+		} `json:"oauthAccount"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return claudeIdentity{}, err
+	}
+	if a := doc.OAuthAccount; a != nil && a.AccountUUID != "" {
+		name := strings.TrimSpace(a.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(a.FullName)
+		}
+		if name == "" || strings.Contains(name, "@") {
+			name = "Claude " + shortID(a.AccountUUID)
+		}
+		if plan := claudePlanName(a.OrganizationRateLimitTier, a.UserRateLimitTier, a.SeatTier); plan != "" {
+			name += " (" + plan + ")"
+		}
+		return claudeIdentity{ExternalID: a.AccountUUID, Label: name}, nil
+	}
+	return dirIdentity(dir), nil
+}
+
+// dirIdentity names a config dir that has no oauthAccount.
+func dirIdentity(dir string) claudeIdentity {
+	sum := sha256.Sum256([]byte(dir))
+	base := filepath.Base(dir)
+	if base == "home" {
+		base = filepath.Base(filepath.Dir(dir))
+	}
+	return claudeIdentity{
+		ExternalID: "dir:" + hex.EncodeToString(sum[:])[:16],
+		Label:      "Claude (" + shortID(base) + ")",
+	}
+}
+
+func shortID(s string) string {
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}
+
+// claudePlanName turns a rate-limit tier such as default_claude_max_5x into a
+// short plan name. Two logins of one person usually share a display name, so
+// the plan is what tells them apart. Unknown tiers give no suffix.
+func claudePlanName(tiers ...string) string {
+	for _, tier := range tiers {
+		t := strings.ToLower(tier)
+		switch {
+		case t == "":
+			continue
+		case strings.Contains(t, "max_20x"):
+			return "Max 20x"
+		case strings.Contains(t, "max_5x"):
+			return "Max 5x"
+		case strings.Contains(t, "max"):
+			return "Max"
+		case strings.Contains(t, "enterprise"):
+			return "Enterprise"
+		case strings.Contains(t, "team"):
+			return "Team"
+		case strings.Contains(t, "pro"), t == "default_claude_ai":
+			return "Pro"
+		}
+	}
+	return ""
+}
+
+// isLogin reports whether the identity is a real Claude login (an account
+// uuid) rather than a config dir without one.
+func (c claudeIdentity) isLogin() bool {
+	return c.ExternalID != "" && !strings.HasPrefix(c.ExternalID, "dir:")
+}
+
+// Resolve returns the account a statusline sample belongs to and whether it
+// is the System default account. It returns errUnattributable when the
+// sample's login cannot be determined; the caller must skip that sample.
+func (r *AnthropicAccountRouter) Resolve(transcriptPath string) (int64, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defaultID := r.store.AnthropicDefaultAccountID()
+	if r.defaultDir == "" {
+		return defaultID, true, nil // no home dir: there is only one login
+	}
+
+	def, defKnown := r.identity(r.defaultDir)
+	if defKnown && def != r.defaultSynced && def.isLogin() {
+		// The label and external id are display data; attribution below does
+		// not depend on them, so a failed write is logged, not fatal.
+		if _, err := r.store.EnsureAnthropicAccount(def.ExternalID, def.Label, true); err != nil {
+			r.logger.Warn("Failed to record the default Claude login", "error", err)
+		} else {
+			r.defaultSynced = def
+		}
+	}
+	if transcriptPath == "" {
+		// A payload without transcript_path predates multi-account; such
+		// hooks only ever reported the System default.
+		return defaultID, true, nil
+	}
+	dir, ok := claudeConfigDirFromTranscript(transcriptPath)
+	if !ok {
+		// A removed profile dir or a path outside any config dir.
+		return 0, false, errUnattributable
+	}
+	if dir == r.defaultDir {
+		return defaultID, true, nil
+	}
+	id, ok := r.identity(dir)
+	if !ok {
+		return 0, false, errUnattributable
+	}
+	if defKnown && id.isLogin() && id.ExternalID == def.ExternalID {
+		// Another config dir signed in to the System default's login.
+		return defaultID, true, nil
+	}
+	accountID, err := r.store.EnsureAnthropicAccount(id.ExternalID, id.Label, false)
+	if err != nil {
+		return 0, false, err
+	}
+	return accountID, accountID == defaultID, nil
+}
+
+// Record stores a statusline sample for a non-default account and feeds its
+// tracker. The same file mtime is stored once per account. It reports whether
+// a new row was written.
+func (r *AnthropicAccountRouter) Record(snapshot *api.AnthropicSnapshot, rawMtime time.Time) (bool, error) {
+	if snapshot.AccountID <= 0 {
+		return false, fmt.Errorf("anthropic account router: snapshot without an account")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if last, ok := r.lastMtime[snapshot.AccountID]; ok && !rawMtime.IsZero() && rawMtime.Equal(last) {
+		return false, nil
+	}
+	if _, err := r.store.InsertAnthropicSnapshot(snapshot); err != nil {
+		return false, err
+	}
+	r.lastMtime[snapshot.AccountID] = rawMtime
+	tr := r.trackers[snapshot.AccountID]
+	if tr == nil {
+		tr = tracker.NewAnthropicTrackerForAccount(r.store, r.logger, snapshot.AccountID)
+		tr.SetReorderWindow(r.reorder)
+		r.trackers[snapshot.AccountID] = tr
+	}
+	if err := tr.Process(snapshot); err != nil {
+		r.logger.Error("Anthropic tracker processing failed", "account", snapshot.AccountID, "error", err)
+	}
+	return true, nil
+}
+
+// SetReorderWindow matches the trackers' reorder window to the agent's
+// statusline staleness window.
+func (r *AnthropicAccountRouter) SetReorderWindow(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	r.mu.Lock()
+	r.reorder = d
+	for _, tr := range r.trackers {
+		tr.SetReorderWindow(d)
+	}
+	r.mu.Unlock()
+}

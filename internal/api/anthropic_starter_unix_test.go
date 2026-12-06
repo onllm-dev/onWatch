@@ -19,6 +19,7 @@ import (
 // whether a test pings.
 func isolatedStarter(t *testing.T) *AnthropicStarter {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	return NewAnthropicStarter()
 }

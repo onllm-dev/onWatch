@@ -412,11 +412,19 @@ func TestClaudeSettingsBillingProblem(t *testing.T) {
 		t.Fatalf("missing file: problem = %q, want none", got)
 	}
 	// The default file list covers Claude Code's own state file, where a
-	// Console login keeps its key, under CLAUDE_CONFIG_DIR too.
-	cfgDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", cfgDir)
-	if files := claudeSettingsFiles(); !slices.Contains(files, filepath.Join(cfgDir, ".claude.json")) {
-		t.Fatalf("settings files %v miss .claude.json", files)
+	// Console login keeps its key. It is the System default login's, even
+	// when the daemon itself runs with another login's CLAUDE_CONFIG_DIR: the
+	// starter runs without it.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	files := claudeSettingsFiles()
+	if !slices.Contains(files, filepath.Join(home, ".claude.json")) || !slices.Contains(files, filepath.Join(home, ".claude", "settings.json")) {
+		t.Fatalf("settings files %v miss the default login's files", files)
+	}
+	if got := anthropicStarterEnv([]string{"CLAUDE_CONFIG_DIR=/x/profile", "PATH=/bin"}); slices.Contains(got, "CLAUDE_CONFIG_DIR=/x/profile") {
+		t.Fatalf("starter env %v keeps another login's CLAUDE_CONFIG_DIR", got)
 	}
 	// Managed settings are checked too, after the user's.
 	clean := writeSettings(t, `{}`)

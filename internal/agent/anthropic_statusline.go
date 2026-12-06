@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -211,28 +212,46 @@ type StatuslineWindow struct {
 // statuslinePayload is the subset of the Claude Code statusline JSON we parse.
 type statuslinePayload struct {
 	RateLimits StatuslineRateLimits `json:"rate_limits"`
+	// TranscriptPath lives under the session's config dir, which names the
+	// Claude login the rate limits belong to.
+	TranscriptPath string `json:"transcript_path"`
 }
+
+// statuslineMaxBytes caps a statusline file read. Real payloads are a few KB.
+const statuslineMaxBytes = 1 << 20
 
 // readStatuslineData reads and parses the statusline JSON file.
 // Returns nil, nil if the file doesn't exist.
 func readStatuslineData(path string) (*StatuslineRateLimits, error) {
-	data, err := os.ReadFile(path)
+	rl, _, err := readStatuslineSample(path)
+	return rl, err
+}
+
+// readStatuslineSample is readStatuslineData plus the session's transcript
+// path, used to attribute the sample to a Claude login.
+func readStatuslineSample(path string) (*StatuslineRateLimits, string, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, "", nil
 		}
-		return nil, fmt.Errorf("read statusline file: %w", err)
+		return nil, "", fmt.Errorf("read statusline file: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, statuslineMaxBytes))
+	f.Close()
+	if err != nil {
+		return nil, "", fmt.Errorf("read statusline file: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	var payload statuslinePayload
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil, fmt.Errorf("parse statusline JSON: %w", err)
+		return nil, "", fmt.Errorf("parse statusline JSON: %w", err)
 	}
 
-	return &payload.RateLimits, nil
+	return &payload.RateLimits, payload.TranscriptPath, nil
 }
 
 // isStatuslineFresh returns true if the statusline file exists and was modified

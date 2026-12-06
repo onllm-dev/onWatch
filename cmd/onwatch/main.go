@@ -1374,6 +1374,9 @@ func run() error {
 		// Enable statusline bridge for "auto" and "statusline" modes
 		if anthropicSource == "auto" || anthropicSource == "statusline" {
 			anthropicAg.EnableStatuslineBridge()
+			// Every Claude login's sessions write the statusline; keep each
+			// login's samples on its own account (read-only for non-default).
+			anthropicAg.SetAccountRouter(agent.NewAnthropicAccountRouter(db, logger))
 			// In "statusline" mode, disable hybrid API polling since no API
 			// credentials are configured. Hybrid only works in "auto" mode.
 			// SetAPIPollingDisabled(true) also blocks the stale-statusline

@@ -110,7 +110,11 @@ type AnthropicAgent struct {
 
 	// Statusline bridge: reads Anthropic rate limits from Claude Code's statusline
 	// output file, avoiding the rate-limited usage API entirely.
-	statuslinePath      string        // path to statusline JSON file
+	statuslinePath string // path to statusline JSON file
+	// accounts attributes statusline samples to Claude logins. Samples from a
+	// login other than the System default are stored under that account and
+	// never treated as this agent's data. nil keeps single-account behavior.
+	accounts            *AnthropicAccountRouter
 	statuslineStaleness time.Duration // max age before falling back to API
 	// lastStatuslineMtime is the mtime of the last statusline snapshot this
 	// agent stored. The bridge rewrites the file only when Claude Code has new
@@ -277,6 +281,50 @@ func (a *AnthropicAgent) SetAPIPollingDisabled(disabled bool) {
 	a.apiPollingDisabled = disabled
 }
 
+// SetAccountRouter makes the agent attribute statusline samples by Claude
+// login. Call before Run.
+func (a *AnthropicAgent) SetAccountRouter(r *AnthropicAccountRouter) {
+	a.accounts = r
+	if r != nil {
+		r.SetReorderWindow(a.statuslineStaleness)
+	}
+}
+
+// recordOtherAccountSample stores a statusline sample under its Claude login
+// when that login is not the System default. It reports whether the sample
+// was handled here, so the caller must not treat it as the default's: either
+// it was stored under another login, or its login could not be determined and
+// it was skipped. Only a System default sample returns false.
+func (a *AnthropicAgent) recordOtherAccountSample(rl *StatuslineRateLimits, transcript string, now time.Time) bool {
+	if a.accounts == nil {
+		return false
+	}
+	accountID, isDefault, err := a.accounts.Resolve(transcript)
+	if err != nil {
+		// Storing it as the default's could put another login's usage in the
+		// default's history, so the sample is dropped.
+		if errors.Is(err, errUnattributable) {
+			a.logger.Debug("Skipping statusline sample from an unidentified Claude login", "error", err)
+		} else {
+			a.logger.Error("Failed to attribute statusline sample to a Claude account", "error", err)
+		}
+		return true
+	}
+	if isDefault {
+		return false
+	}
+	rawMtime, _ := readStatuslineMtime(a.statuslinePath)
+	snapshot := statuslineToSnapshot(rl, readStatuslineCapturedAt(a.statuslinePath, now))
+	snapshot.AccountID = accountID
+	inserted, err := a.accounts.Record(snapshot, rawMtime)
+	if err != nil {
+		a.logger.Error("Failed to store statusline sample for Claude account", "account", accountID, "error", err)
+	} else if inserted {
+		a.logger.Info("Anthropic poll complete", "source", "statusline", "account", accountID, "quota_count", len(snapshot.Quotas))
+	}
+	return true
+}
+
 // SetStatuslineStaleness sets the maximum age of the statusline file before
 // falling back to API polling. Overrides the default (5 minutes).
 //
@@ -286,6 +334,9 @@ func (a *AnthropicAgent) SetStatuslineStaleness(d time.Duration) {
 	a.statuslineStaleness = d
 	if a.tracker != nil {
 		a.tracker.SetReorderWindow(d)
+	}
+	if a.accounts != nil {
+		a.accounts.SetReorderWindow(d)
 	}
 }
 
@@ -794,13 +845,22 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 	// output file. If fresh and valid, use it and skip the rate-limited OAuth usage API.
 	// Falls back to API polling if data is stale, missing, corrupt, or out of range.
 	if a.statuslinePath != "" && isStatuslineFresh(a.statuslinePath, a.statuslineStaleness) {
-		rl, err := readStatuslineData(a.statuslinePath)
+		rl, transcript, err := readStatuslineSample(a.statuslinePath)
 		if err != nil {
 			a.logger.Info("Statusline read error, falling back to API polling", "error", err)
 		} else if !isValidStatuslineData(rl) {
 			a.logger.Warn("Statusline data invalid, falling back to API polling")
+		} else if now := time.Now().UTC(); a.recordOtherAccountSample(rl, transcript, now) {
+			// The fresh sample is another Claude login's (stored under that
+			// account) or an unidentified one's (skipped). It says nothing
+			// about the System default account,
+			// so none of the default's statusline steps run. The default keeps
+			// the hybrid API cadence it has whenever a statusline is fresh, so
+			// this never adds API calls.
+			if a.apiPollingDisabled || !a.beginSupplementalAPIPoll() {
+				return
+			}
 		} else {
-			now := time.Now().UTC()
 			// Stamp the snapshot with the file's mtime, not the poll time: the
 			// payload has no timestamp and may be up to the staleness window old.
 			// Dedupe uses the raw mtime so a future (clamped) mtime still dedupes.
