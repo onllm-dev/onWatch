@@ -553,10 +553,11 @@ func replaceBinary(exePath, tmpPath string, logger *slog.Logger) error {
 // launchd hooks, indirected so tests never shell out to launchctl or restart a
 // developer's real onWatch agent.
 var (
-	launchdSupported = service.Supported
-	launchdInstalled = service.IsInstalled
-	launchdLoaded    = service.Loaded
-	launchdRestart   = service.Restart
+	launchdSupported     = service.Supported
+	launchdInstalled     = service.IsInstalled
+	launchdLoaded        = service.Loaded
+	launchdRestart       = service.Restart
+	detachLaunchdRestart = startDetachedRestart
 )
 
 // IsSystemd returns true if the process is managed by systemd.
@@ -678,6 +679,22 @@ func MigrateSystemdUnit(logger *slog.Logger) {
 // Under systemd: triggers `systemctl restart` so systemd manages the full lifecycle.
 // Standalone: spawns the new binary which will stop the old instance via PID file.
 func (u *Updater) Restart() error {
+	// A supervised daemon cannot observe its replacement: kickstart kills it.
+	// Start the recovery helper in a separate session so it survives the job.
+	if runtime.GOOS == "darwin" && launchdInstalled() {
+		if !service.UnderSupervisor() {
+			return launchdRestart()
+		}
+		path, err := u.restartExecutable()
+		if err != nil {
+			return err
+		}
+		cmd := execCommand(path, "service", LaunchdRestartAction)
+		cmd.Env = daemonSpawnEnv(os.Environ())
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return detachLaunchdRestart(cmd, u.logger)
+	}
+
 	if IsSystemd() {
 		serviceName := DetectServiceName()
 		u.logger.Info("Running under systemd - triggering service restart", "service", serviceName)
@@ -703,30 +720,23 @@ func (u *Updater) Restart() error {
 	// auto-start is installed. Spawning a replacement ourselves would orphan
 	// the job: nothing would restart onWatch after a crash. Hand the restart
 	// to the service manager instead.
-	if launchdSupported() && launchdInstalled() && launchdLoaded() {
+	if runtime.GOOS != "darwin" && launchdSupported() && launchdInstalled() && launchdLoaded() {
 		u.logger.Info("Running under launchd - triggering agent restart", "label", service.Label)
-		if err := launchdRestart(); err == nil {
+		err := launchdRestart()
+		if err == nil {
 			// kickstart -k kills this process; the signal handler exits 0 and
 			// launchd starts the new binary. Wait, then exit as a fallback.
 			sleepFn(30 * time.Second)
 			exitFn(0)
 			return nil
 		}
-		u.logger.Warn("launchctl kickstart failed, falling back to spawn")
+		u.logger.Warn("Service restart failed, falling back to spawn", "error", err)
 	}
 
 	// Standalone mode: spawn new process
-	u.mu.Lock()
-	exePath := u.lastAppliedPath
-	u.mu.Unlock()
-
-	if exePath == "" {
-		var err error
-		exePath, err = executablePath()
-		if err != nil {
-			return fmt.Errorf("update.Restart: %w", err)
-		}
-		exePath = strings.TrimSuffix(exePath, " (deleted)")
+	exePath, err := u.restartExecutable()
+	if err != nil {
+		return err
 	}
 
 	args := filterArgs(os.Args[1:])
@@ -750,6 +760,25 @@ func (u *Updater) Restart() error {
 
 	u.logger.Info("Spawned new process", "pid", cmd.Process.Pid, "path", exePath, "args", args)
 	return nil
+}
+
+// LaunchdRestartAction is the private service command used by the restart helper.
+const LaunchdRestartAction = "restart-after-update"
+
+func (u *Updater) restartExecutable() (string, error) {
+	u.mu.Lock()
+	exePath := u.lastAppliedPath
+	u.mu.Unlock()
+
+	if exePath == "" {
+		var err error
+		exePath, err = executablePath()
+		if err != nil {
+			return "", fmt.Errorf("update.Restart: %w", err)
+		}
+		exePath = strings.TrimSuffix(exePath, " (deleted)")
+	}
+	return exePath, nil
 }
 
 // fallbackSystemctlRestart attempts to restart via systemctl when the primary

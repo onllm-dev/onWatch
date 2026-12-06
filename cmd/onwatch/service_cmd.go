@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,11 @@ var (
 	autostartSupported      = service.Supported
 	autostartLocation       = service.Location
 	autostartStopSupervisor = service.StopSupervisor
+	stopLaunchAgent         = service.StopLaunchAgent
+	loadLaunchAgent         = service.StartLaunchAgent
+	probeLaunchAgent        = service.LaunchAgentLoaded
+	orphanDaemonPID         = runningDaemonPID
+	stopOrphanDaemon        = stopProcess
 )
 
 // autostartDeclinedFile marks that the user said no to auto-start, so setup and
@@ -141,6 +147,12 @@ func installAutostart() error {
 func runService() error {
 	action := serviceAction()
 
+	if action == update.LaunchdRestartAction && runtime.GOOS == "darwin" {
+		if !autostartInstalled() {
+			return fmt.Errorf("LaunchAgent plist missing; run onwatch service install")
+		}
+		return autostartRestart()
+	}
 	// The Windows auto-start task's entry point, not a user command.
 	if action == "run" {
 		return runSupervisor()
@@ -362,19 +374,25 @@ var inContainer = func() bool {
 // restartAfterUpdate leaves onWatch running the new binary, whether or not it
 // was running before. An update that silently leaves the daemon stopped is the
 // bug this exists to prevent.
-func restartAfterUpdate() {
-	// When launchd or the Windows auto-start task owns the process, let it do
-	// the restart so the job stays supervised and keeps its auto-start
-	// behaviour.
+func restartAfterUpdate() error {
+	if runtime.GOOS == "darwin" && autostartInstalled() {
+		fmt.Println("Restarting via launchd...")
+		if err := autostartRestart(); err != nil {
+			return err
+		}
+		fmt.Println("onWatch restarted (launchd)")
+		return nil
+	}
 	if autostartSupported() && autostartInstalled() && autostartLoaded() {
 		manager := serviceManagerName()
 		fmt.Printf("Restarting via %s...\n", manager)
 		if err := autostartRestart(); err == nil {
 			location, _ := autostartLocation()
 			fmt.Printf("onWatch restarted (%s %s)\n", manager, location)
-			return
+			return nil
+		} else {
+			slog.Default().Warn("Service restart failed, falling back to a direct start", "manager", manager, "error", err)
 		}
-		fmt.Fprintf(os.Stderr, "Warning: %s restart failed, falling back to a direct restart\n", manager)
 	}
 
 	// systemd owns the lifecycle on Linux: spawning here would create an
@@ -386,7 +404,7 @@ func restartAfterUpdate() {
 			fmt.Fprintf(os.Stderr, "Warning: systemctl restart failed: %v\n", err)
 			fmt.Println("Restart manually with: systemctl restart onwatch")
 		}
-		return
+		return nil
 	}
 
 	// In a container onWatch is PID 1 and runs in the foreground; there is
@@ -394,7 +412,7 @@ func restartAfterUpdate() {
 	// is the operator's call.
 	if inContainer() {
 		fmt.Println("Running in a container - restart the container to pick up the new binary.")
-		return
+		return nil
 	}
 
 	if pid, running := runningDaemonPID(); running {
@@ -412,7 +430,7 @@ func restartAfterUpdate() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not locate the updated binary: %v\n", err)
 		fmt.Println("Please start onwatch manually.")
-		return
+		return nil
 	}
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
@@ -422,9 +440,10 @@ func restartAfterUpdate() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: restart failed: %v\n", err)
 		fmt.Println("Please start onwatch manually.")
-		return
+		return nil
 	}
 	if newPID > 0 {
 		fmt.Printf("onWatch is running (PID %d)\n", newPID)
 	}
+	return nil
 }

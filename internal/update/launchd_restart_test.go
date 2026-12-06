@@ -5,6 +5,8 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
@@ -50,13 +52,41 @@ func TestRestartPrefersLaunchdWhenAgentOwnsProcess(t *testing.T) {
 	if spawned != 0 {
 		t.Errorf("launchd owns the process - must not spawn a replacement, spawned=%d", spawned)
 	}
-	if exited != 1 {
+	if runtime.GOOS != "darwin" && exited != 1 {
 		t.Errorf("expected the old process to exit, exited=%d", exited)
 	}
 }
 
-// If launchctl fails, the restart must still happen the old way.
-func TestRestartFallsBackWhenLaunchctlFails(t *testing.T) {
+func TestManagedDarwinRestartDelegatesBeforeKickstart(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS restart helper")
+	}
+	t.Setenv("_ONWATCH_LAUNCHD", "1")
+	prevInstalled, prevRestart, prevExec, prevDetach := launchdInstalled, launchdRestart, execCommand, detachLaunchdRestart
+	t.Cleanup(func() {
+		launchdInstalled, launchdRestart, execCommand, detachLaunchdRestart = prevInstalled, prevRestart, prevExec, prevDetach
+	})
+	launchdInstalled = func() bool { return true }
+	launchdRestart = func() error { t.Fatal("daemon cannot verify its own replacement"); return nil }
+	execCommand = exec.Command
+	detached := false
+	detachLaunchdRestart = func(cmd *exec.Cmd, _ *slog.Logger) error {
+		detached = true
+		if !slices.Equal(cmd.Args, []string{"/fake/onwatch", "service", LaunchdRestartAction}) || slices.Contains(cmd.Env, "_ONWATCH_LAUNCHD=1") {
+			t.Fatalf("unexpected helper command: %v", cmd.Args)
+		}
+		return errTest
+	}
+	u := NewUpdater("1.0.0", quietLogger())
+	u.lastAppliedPath = "/fake/onwatch"
+	if err := u.Restart(); !errors.Is(err, errTest) || !detached {
+		t.Fatalf("expected detached helper launch failure, got %v (detached=%v)", err, detached)
+	}
+
+}
+
+// An installed macOS agent never falls back to a standalone spawn.
+func TestRestartFailureRespectsServiceOwnership(t *testing.T) {
 	spawned := 0
 
 	prevSup, prevInst, prevLoad, prevRestart := launchdSupported, launchdInstalled, launchdLoaded, launchdRestart
@@ -75,6 +105,12 @@ func TestRestartFallsBackWhenLaunchctlFails(t *testing.T) {
 	sleepFn = func(time.Duration) {}
 
 	u := NewUpdater("1.0.0", quietLogger())
+	if runtime.GOOS == "darwin" {
+		if err := u.Restart(); !errors.Is(err, errTest) || spawned != 0 {
+			t.Fatalf("managed failure must not spawn: err=%v spawned=%d", err, spawned)
+		}
+		return
+	}
 	if err := u.Restart(); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ func newAutostartHarness(t *testing.T) *autostartHarness {
 
 	prevSupported, prevInstalled, prevLoaded := autostartSupported, autostartInstalled, autostartLoaded
 	prevInstall, prevUninstall, prevRestart := autostartInstall, autostartUninstall, autostartRestart
+	prevLoadLaunchAgent := loadLaunchAgent
 	prevSpawn, prevTerm := startDaemonProcess, stdinIsTerminal
 
 	autostartSupported = func() bool { return h.supported }
@@ -58,6 +60,7 @@ func newAutostartHarness(t *testing.T) *autostartHarness {
 		h.restarts++
 		return h.restartErr
 	}
+	loadLaunchAgent = autostartRestart
 	startDaemonProcess = func(path string) (int, error) {
 		h.spawns = append(h.spawns, path)
 		return h.spawnPID, h.spawnErr
@@ -67,6 +70,7 @@ func newAutostartHarness(t *testing.T) *autostartHarness {
 	t.Cleanup(func() {
 		autostartSupported, autostartInstalled, autostartLoaded = prevSupported, prevInstalled, prevLoaded
 		autostartInstall, autostartUninstall, autostartRestart = prevInstall, prevUninstall, prevRestart
+		loadLaunchAgent = prevLoadLaunchAgent
 		startDaemonProcess, stdinIsTerminal = prevSpawn, prevTerm
 	})
 	return h
@@ -160,7 +164,7 @@ func TestRestartAfterUpdateStopsRunningDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out := captureStdout(t, restartAfterUpdate)
+	out := captureStdout(t, func() { _ = restartAfterUpdate() })
 
 	if !strings.Contains(out, "Restarting daemon") {
 		t.Errorf("expected the running daemon to be detected, got: %s", out)
@@ -182,7 +186,7 @@ func TestRestartAfterUpdateStartsDaemonWhenNotRunning(t *testing.T) {
 	h := newAutostartHarness(t)
 	h.spawnPID = 4242
 
-	out := captureStdout(t, restartAfterUpdate)
+	out := captureStdout(t, func() { _ = restartAfterUpdate() })
 
 	if len(h.spawns) != 1 {
 		t.Fatalf("expected exactly one daemon spawn, got %d", len(h.spawns))
@@ -195,12 +199,32 @@ func TestRestartAfterUpdateStartsDaemonWhenNotRunning(t *testing.T) {
 	}
 }
 
+func TestPlainStartHandsOffToLoadedLaunchAgent(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS LaunchAgent start path")
+	}
+	isolateHome(t)
+	h := newAutostartHarness(t)
+	h.supported, h.installed, h.loaded = true, true, true
+	h.restartErr = errors.New("fake launchctl failure")
+	t.Setenv("_ONWATCH_LAUNCHD", "")
+	t.Setenv(service.EnvSupervised, "")
+
+	prevArgs := os.Args
+	os.Args = []string{"onwatch"}
+	t.Cleanup(func() { os.Args = prevArgs })
+
+	if err := run(); !errors.Is(err, h.restartErr) || h.restarts != 1 {
+		t.Fatalf("expected launchd failure without standalone start, got err=%v restarts=%d", err, h.restarts)
+	}
+}
+
 func TestRestartAfterUpdatePrefersLaunchd(t *testing.T) {
 	isolateHome(t)
 	h := newAutostartHarness(t)
 	h.supported, h.installed, h.loaded = true, true, true
 
-	out := captureStdout(t, restartAfterUpdate)
+	out := captureStdout(t, func() { _ = restartAfterUpdate() })
 
 	if h.restarts != 1 {
 		t.Errorf("expected launchctl kickstart, restarts=%d", h.restarts)
@@ -213,19 +237,66 @@ func TestRestartAfterUpdatePrefersLaunchd(t *testing.T) {
 	}
 }
 
-func TestRestartAfterUpdateFallsBackWhenLaunchdFails(t *testing.T) {
+func TestRestartAfterUpdateDoesNotRaceLateManagedSpawn(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS LaunchAgent")
+	}
 	isolateHome(t)
 	h := newAutostartHarness(t)
 	h.supported, h.installed, h.loaded = true, true, true
-	h.restartErr = errors.New("kickstart: no such service")
-
-	captureStdout(t, restartAfterUpdate)
-
-	if h.restarts != 1 {
-		t.Errorf("expected one kickstart attempt, got %d", h.restarts)
+	h.restartErr = errors.New("verification timed out; KeepAlive retry pending")
+	captureStdout(t, func() { _ = restartAfterUpdate() })
+	// KeepAlive can publish a PID after the managed recovery call returns.
+	if h.restarts != 1 || len(h.spawns) != 0 {
+		t.Fatalf("must not race late KeepAlive spawn: restarts=%d spawns=%v", h.restarts, h.spawns)
 	}
-	if len(h.spawns) != 1 {
-		t.Errorf("expected fallback spawn after kickstart failure, got %v", h.spawns)
+}
+
+func TestStopInstalledLaunchAgentOnlyStopsOrphanAfterConfirmedAbsence(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS LaunchAgent")
+	}
+	isolateHome(t)
+	h := newAutostartHarness(t)
+	h.installed = true
+	prevProbe, prevPID, prevStop, prevBootout := probeLaunchAgent, orphanDaemonPID, stopOrphanDaemon, stopLaunchAgent
+	t.Cleanup(func() {
+		probeLaunchAgent, orphanDaemonPID, stopOrphanDaemon, stopLaunchAgent = prevProbe, prevPID, prevStop, prevBootout
+	})
+	probeErr := errors.New("probe timed out")
+	probeLaunchAgent = func() (bool, error) { return false, probeErr }
+	lookups, stops := 0, 0
+	orphanDaemonPID = func() (int, bool) { lookups++; return 42, true }
+	stopOrphanDaemon = func(pid int) bool {
+		if pid != 42 {
+			t.Fatalf("wrong PID: %d", pid)
+		}
+		stops++
+		return true
+	}
+	stopLaunchAgent = func() error { t.Fatal("unexpected bootout"); return nil }
+	if err := runStop(false); !errors.Is(err, probeErr) || lookups != 0 || stops != 0 {
+		t.Fatalf("probe failure: err=%v lookups=%d stops=%d", err, lookups, stops)
+	}
+	probeErr = nil
+	if err := runStop(false); err != nil || lookups != 1 || stops != 1 {
+		t.Fatalf("confirmed absence: err=%v lookups=%d stops=%d", err, lookups, stops)
+	}
+}
+
+func TestRestartHelperPropagatesRecoveryFailure(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS LaunchAgent")
+	}
+	isolateHome(t)
+	h := newAutostartHarness(t)
+	h.supported, h.installed, h.loaded = true, true, true
+	h.restartErr = errors.New("managed recovery failed")
+	prev := os.Args
+	os.Args = []string{"onwatch", "service", update.LaunchdRestartAction}
+	t.Cleanup(func() { os.Args = prev })
+	if err := runService(); !errors.Is(err, h.restartErr) {
+		t.Fatalf("helper swallowed recovery failure: %v", err)
 	}
 }
 
@@ -234,7 +305,7 @@ func TestRestartAfterUpdateReportsSpawnFailure(t *testing.T) {
 	h := newAutostartHarness(t)
 	h.spawnErr = errors.New("permission denied")
 
-	out := captureStdout(t, restartAfterUpdate)
+	out := captureStdout(t, func() { _ = restartAfterUpdate() })
 
 	if !strings.Contains(out, "start onwatch manually") {
 		t.Errorf("expected manual-start guidance on failure, got: %s", out)
@@ -781,7 +852,7 @@ func TestRestartAfterUpdateDefersToSystemd(t *testing.T) {
 	systemctlRestart = func() error { calls++; return nil }
 	t.Cleanup(func() { systemctlRestart = prev })
 
-	out := captureStdout(t, restartAfterUpdate)
+	out := captureStdout(t, func() { _ = restartAfterUpdate() })
 
 	if calls != 1 {
 		t.Errorf("expected one systemctl restart, got %d", calls)
@@ -805,7 +876,7 @@ func TestRestartAfterUpdateDoesNotSpawnInContainer(t *testing.T) {
 	inContainer = func() bool { return true }
 	t.Cleanup(func() { inContainer = prev })
 
-	out := captureStdout(t, restartAfterUpdate)
+	out := captureStdout(t, func() { _ = restartAfterUpdate() })
 
 	if len(h.spawns) != 0 {
 		t.Errorf("must not spawn inside a container, got %v", h.spawns)
@@ -879,5 +950,74 @@ func TestStopPreviousInstanceTestModeDoesNotPortScan(t *testing.T) {
 
 	if scanned {
 		t.Error("test mode must not port-scan - it can kill the real daemon")
+	}
+}
+
+func TestShouldHandOffToLaunchdLeavesForegroundRunsAlone(t *testing.T) {
+	h := newAutostartHarness(t)
+	h.installed = true
+	prevArgs := os.Args
+	t.Cleanup(func() { os.Args = prevArgs })
+
+	cases := []struct {
+		name         string
+		args         []string
+		testMode     bool
+		underLaunchd bool
+		want         bool
+	}{
+		{"plain start", []string{"onwatch"}, false, false, runtime.GOOS == "darwin"},
+		{"debug", []string{"onwatch", "--debug"}, false, false, false},
+		{"debugstdout", []string{"onwatch", "--debugstdout"}, false, false, false},
+		{"launchd job itself", []string{"onwatch"}, false, true, false},
+		{"test mode", []string{"onwatch", "--test"}, true, false, false},
+	}
+	for _, tc := range cases {
+		os.Args = tc.args
+		if got := shouldHandOffToLaunchd(tc.testMode, tc.underLaunchd); got != tc.want {
+			t.Errorf("%s: shouldHandOffToLaunchd = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	h.installed = false
+	os.Args = []string{"onwatch"}
+	if shouldHandOffToLaunchd(false, false) {
+		t.Error("no LaunchAgent installed: plain start must not hand off")
+	}
+}
+
+func TestStopLoadedLaunchAgentAlsoStopsStandaloneInstance(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS LaunchAgent")
+	}
+	isolateHome(t)
+	h := newAutostartHarness(t)
+	h.installed = true
+	prevProbe, prevPID, prevStop, prevBootout := probeLaunchAgent, orphanDaemonPID, stopOrphanDaemon, stopLaunchAgent
+	t.Cleanup(func() {
+		probeLaunchAgent, orphanDaemonPID, stopOrphanDaemon, stopLaunchAgent = prevProbe, prevPID, prevStop, prevBootout
+	})
+	probeLaunchAgent = func() (bool, error) { return true, nil }
+	bootouts, stops := 0, 0
+	stopLaunchAgent = func() error { bootouts++; return nil }
+	orphanDaemonPID = func() (int, bool) { return 77, true }
+	stopOrphanDaemon = func(pid int) bool {
+		if pid != 77 {
+			t.Fatalf("wrong PID: %d", pid)
+		}
+		stops++
+		return true
+	}
+
+	out := captureStdout(t, func() {
+		if err := runStop(false); err != nil {
+			t.Fatalf("runStop: %v", err)
+		}
+	})
+	if bootouts != 1 || stops != 1 {
+		t.Fatalf("loaded job plus standalone instance: bootouts=%d stops=%d", bootouts, stops)
+	}
+	if !strings.Contains(out, "Stopped standalone onwatch (PID 77)") {
+		t.Fatalf("expected the standalone stop to be reported, got: %s", out)
 	}
 }

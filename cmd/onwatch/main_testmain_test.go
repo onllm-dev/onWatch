@@ -51,6 +51,9 @@ func TestMain(m *testing.M) {
 	autostartRestart = func() error { return nil }
 	autostartLocation = func() (string, error) { return "/tmp/fake/dev.onllm.onwatch.plist", nil }
 	autostartStopSupervisor = func() error { return nil }
+	stopLaunchAgent = func() error { return nil }
+	loadLaunchAgent = func() error { return nil }
+	probeLaunchAgent = func() (bool, error) { return false, nil }
 	startDaemonProcess = func(string) (int, error) { return 0, nil }
 	stdinIsTerminal = func() bool { return false }
 	systemctlRestart = func() error { return nil }

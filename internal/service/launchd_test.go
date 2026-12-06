@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeRunner records launchctl invocations instead of executing them.
@@ -36,9 +37,11 @@ func (f *fakeRunner) joined() []string {
 func installFake(t *testing.T) *fakeRunner {
 	t.Helper()
 	f := &fakeRunner{}
-	prev := runCommand
+	prev, prevPrint, prevSleep := runCommand, launchdPrint, launchdSleep
 	runCommand = f.run
-	t.Cleanup(func() { runCommand = prev })
+	launchdPrint = func() ([]byte, error) { return []byte("\tstate = running\n\tpid = 42\n"), nil }
+	launchdSleep = func(time.Duration) {}
+	t.Cleanup(func() { runCommand, launchdPrint, launchdSleep = prev, prevPrint, prevSleep })
 	return f
 }
 
@@ -148,10 +151,13 @@ func TestInstallWritesPlistAndBootstraps(t *testing.T) {
 		t.Fatal("expected launchctl calls")
 	}
 	joined := strings.Join(calls, "\n")
-	for _, want := range []string{"bootout", "bootstrap", "kickstart"} {
+	for _, want := range []string{"bootout", "bootstrap"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected a launchctl %s call, got:\n%s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "kickstart") {
+		t.Fatal("RunAtLoad already started a stable job; do not kickstart it")
 	}
 	// bootout of a job that is not loaded is expected and must not fail Install.
 	if idx := strings.Index(joined, "bootstrap"); idx >= 0 && strings.Index(joined, "bootout") > idx {
@@ -244,9 +250,112 @@ func TestUninstallIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestLaunchAgentAbsenceRequiresMissingServiceDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		code   int
+		output string
+		absent bool
+	}{
+		{113, `Could not find service "dev.onllm.onwatch" in domain for user gui: 501`, true},
+		{113, `Could not find domain for user gui: 501`, false},
+		{1, `Could not find service "dev.onllm.onwatch"`, false},
+	} {
+		if got := missingLaunchAgent(tc.code, tc.output); got != tc.absent {
+			t.Errorf("code=%d output=%q: absent=%v", tc.code, tc.output, got)
+		}
+	}
+}
+
+func TestInstalledUnloadedLaunchAgentBootstraps(t *testing.T) {
+	for _, start := range []func() error{StartLaunchAgent, Restart} {
+		t.Run("handoff", func(t *testing.T) {
+			withHome(t, t.TempDir())
+			f := installFake(t)
+			printRunning := launchdPrint
+			launchdPrint = func() ([]byte, error) {
+				if len(f.calls) == 0 {
+					return nil, errLaunchAgentAbsent
+				}
+				return printRunning()
+			}
+			if err := start(); err != nil {
+				t.Fatal(err)
+			}
+			path, err := PlistPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls := f.joined(); len(calls) != 1 || calls[0] != "launchctl bootstrap "+domain()+" "+path {
+				t.Fatalf("expected bootstrap only, got %v", calls)
+			}
+		})
+	}
+}
+
+func TestRestartCannotVerifyOldPIDAfterProbeTimeout(t *testing.T) {
+	f := installFake(t)
+	probes := 0
+	launchdPrint = func() ([]byte, error) {
+		probes++
+		if probes == 1 {
+			return nil, errors.New("print timed out")
+		}
+		return []byte("\tstate = running\n\tpid = 41\n"), nil
+	}
+	f.err = map[string]error{"kickstart -k " + service(): errors.New("kickstart failed")}
+	if err := Restart(); err == nil || probes < 3 {
+		t.Fatalf("old PID must not verify replacement: err=%v, probes=%d", err, probes)
+	}
+}
+
+func TestRestartRetriesFailedKickstart(t *testing.T) {
+	f := installFake(t)
+	launchdPrint = func() ([]byte, error) { return []byte("\tstate = not running\n"), nil }
+	f.err = map[string]error{
+		"kickstart -k " + service(): errors.New("spawn failed"),
+		"kickstart " + service():    errors.New("spawn failed"),
+	}
+	if err := Restart(); err == nil {
+		t.Fatal("expected restart failure")
+	}
+	if got := strings.Count(strings.Join(f.joined(), "\n"), "launchctl kickstart"); got != 2 {
+		t.Fatalf("got %d kickstarts, want 2", got)
+	}
+}
+
+func TestRestartWaitsForKeepAliveAfterShortLivedSpawn(t *testing.T) {
+	f := installFake(t)
+	samples := 0
+	launchdPrint = func() ([]byte, error) {
+		samples++
+		switch {
+		case samples == 1:
+			return []byte("\tstate = running\n\tpid = 41\n"), nil
+		case samples == 2:
+			return []byte("\tstate = running\n\tpid = 42\n"), nil
+		case samples < 12:
+			return []byte("\tstate = not running\n\tendpoints = {\n\t\tstate = running\n\t\tpid = 42\n\t}\n"), nil
+		default:
+			return []byte("\tstate = running\n\tpid = 43\n"), nil
+		}
+	}
+	if err := Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if samples != 13 || len(f.calls) != 1 {
+		t.Fatalf("expected one kickstart and two samples of the KeepAlive PID; samples=%d, calls=%v", samples, f.calls)
+	}
+}
+
 func TestRestartUsesKickstart(t *testing.T) {
 	withHome(t, t.TempDir())
 	f := installFake(t)
+	launchdPrint = func() ([]byte, error) {
+		if len(f.calls) == 0 {
+			return []byte("\tstate = running\n\tpid = 41\n"), nil
+		}
+		return []byte("\tstate = running\n\tpid = 42\n"), nil
+	}
 
 	if err := Restart(); err != nil {
 		t.Fatalf("Restart: %v", err)

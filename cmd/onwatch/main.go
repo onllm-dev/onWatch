@@ -104,6 +104,21 @@ var (
 	initialPIDFilePath = filepath.Join(defaultPIDDir(), "onwatch.pid")
 )
 
+// shouldHandOffToLaunchd reports whether a CLI start on macOS should go through
+// the installed LaunchAgent instead of starting a daemon of its own. The
+// launchd job itself and foreground runs (--debug, --debugstdout) start
+// normally: a foreground run is an explicit request for a process attached to
+// this terminal.
+func shouldHandOffToLaunchd(testMode, underLaunchd bool) bool {
+	if runtime.GOOS != "darwin" || testMode || underLaunchd {
+		return false
+	}
+	if hasFlag("--debug") || hasFlag("--debugstdout") {
+		return false
+	}
+	return autostartInstalled()
+}
+
 // hasFlag checks if a flag exists anywhere in os.Args[1:].
 func hasFlag(flag string) bool {
 	for _, arg := range os.Args[1:] {
@@ -769,6 +784,18 @@ func run() error {
 		return nil
 	}
 
+	// Before loading provider credentials or taking over the PID file, hand
+	// production starts to the installed LaunchAgent. The launchd job itself
+	// still takes over from a previous standalone instance.
+	underLaunchd := service.UnderSupervisor()
+	if shouldHandOffToLaunchd(testMode, underLaunchd) {
+		if err := loadLaunchAgent(); err != nil {
+			return fmt.Errorf("start via launchd: %w", err)
+		}
+		fmt.Println("onWatch is running (managed by launchd)")
+		return nil
+	}
+
 	// Memory tuning: GOMEMLIMIT triggers MADV_DONTNEED which actually shrinks RSS.
 	// Without this, Go uses MADV_FREE on macOS - pages are reclaimable but still
 	// counted in RSS, causing a permanent ratchet effect.
@@ -814,11 +841,6 @@ func run() error {
 	}
 
 	isDaemonChild := os.Getenv("_ONWATCH_DAEMON") == "1"
-	// launchd (or the Windows auto-start supervisor) owns the process: forking
-	// into the background would make it think the job died and relaunch it in
-	// a loop.
-	underLaunchd := service.UnderSupervisor()
-
 	// Write early diagnostic to stderr (inherited log file fd) BEFORE slog is configured.
 	// If the daemon child crashes during init, this ensures the log file isn't empty.
 	if isDaemonChild {
@@ -832,7 +854,7 @@ func run() error {
 	// No-op if not under systemd or already up to date.
 	update.MigrateSystemdUnit(slog.Default())
 
-	// Stop any previous instance (parent does this, daemon child skips it)
+	// Stop any previous instance (parent does this, daemon child skips it).
 	if !isDaemonChild {
 		stopPreviousInstance(cfg.Port, testMode)
 		_ = stopMenubarProcess(testMode)
@@ -2282,6 +2304,35 @@ func runStop(testMode bool) error {
 		return nil
 	}
 
+	if runtime.GOOS == "darwin" && !testMode && autostartInstalled() {
+		loaded, err := probeLaunchAgent()
+		if err != nil {
+			return fmt.Errorf("stop via launchd: %w", err)
+		}
+		if loaded {
+			if err := stopLaunchAgent(); err != nil {
+				return fmt.Errorf("stop via launchd: %w", err)
+			}
+			fmt.Println("Stopped onwatch via launchd")
+			// A standalone instance started outside launchd can run next to a
+			// loaded but idle job. Bootout leaves it alone, so stop it too.
+			if pid, running := orphanDaemonPID(); running {
+				if !stopOrphanDaemon(pid) {
+					return fmt.Errorf("could not stop standalone onwatch (PID %d)", pid)
+				}
+				fmt.Printf("Stopped standalone onwatch (PID %d)\n", pid)
+			}
+		} else if pid, running := orphanDaemonPID(); running {
+			if !stopOrphanDaemon(pid) {
+				return fmt.Errorf("could not stop standalone onwatch (PID %d)", pid)
+			}
+			fmt.Printf("Stopped standalone onwatch (PID %d)\n", pid)
+		} else {
+			fmt.Println("No running onwatch instance found")
+		}
+		return nil
+	}
+
 	// End the Windows auto-start supervisor first: a stop that lands while it
 	// waits to restart a crashed daemon would otherwise be undone.
 	if !testMode {
@@ -2617,7 +2668,9 @@ func runUpdate() error {
 
 	// Always leave onWatch running the new binary - including when it was not
 	// running before, which is the common case after a reboot.
-	restartAfterUpdate()
+	if err := restartAfterUpdate(); err != nil {
+		return fmt.Errorf("update installed, but restart failed: %w", err)
+	}
 
 	// An update is also the moment to notice that nothing would have brought
 	// onWatch back after that reboot.
