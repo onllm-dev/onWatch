@@ -3,11 +3,14 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/onllm-dev/onwatch/v2/internal/testutil/testhome"
@@ -321,5 +324,46 @@ func TestPersistAnthropicCredentials_StaleLinuxKeyringIsAnError(t *testing.T) {
 func TestPrimaryCredentialStore_NoneInTestMode(t *testing.T) {
 	if name, w := primaryCredentialStore(); w != nil {
 		t.Fatalf("primaryCredentialStore() = %q, want none in test mode", name)
+	}
+}
+
+// levelRecorder is a slog.Handler that keeps the level of each record by message.
+type levelRecorder struct {
+	mu     sync.Mutex
+	levels map[string][]slog.Level
+}
+
+func (r *levelRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (r *levelRecorder) Handle(_ context.Context, rec slog.Record) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.levels[rec.Message] = append(r.levels[rec.Message], rec.Level)
+	return nil
+}
+func (r *levelRecorder) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *levelRecorder) WithGroup(string) slog.Handler      { return r }
+
+func (r *levelRecorder) get(msg string) []slog.Level {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]slog.Level(nil), r.levels[msg]...)
+}
+
+// On macOS the credentials file normally does not exist: the Keychain is the
+// store. A missing backup file must not log a Warn on every refresh.
+func TestPersistAnthropicCredentials_MissingBackupFileLogsAtDebug(t *testing.T) {
+	testhome.SetTestHome(t, t.TempDir())
+	keychainRunner(t, `{"claudeAiOauth":{"accessToken":"old-access"}}`, nil, nil)
+	rec := &levelRecorder{levels: map[string][]slog.Level{}}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(rec))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	if err := persistAnthropicCredentials("macOS Keychain", writeCredentialsToKeychain, "new-access", "new-refresh", 600); err != nil {
+		t.Fatalf("err = %v, want nil when the Keychain holds the new pair", err)
+	}
+	got := rec.get("Failed to update credentials file backup")
+	if len(got) != 1 || got[0] != slog.LevelDebug {
+		t.Fatalf("backup-file log levels = %v, want a single Debug for a missing file", got)
 	}
 }

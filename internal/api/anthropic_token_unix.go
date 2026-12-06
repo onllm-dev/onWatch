@@ -309,7 +309,12 @@ func persistAnthropicCredentials(primaryName string, primary credentialStoreWrit
 	if primaryOK {
 		if fileErr != nil {
 			// The primary store holds the tokens; the backup is best effort.
-			slog.Warn("Failed to update credentials file backup", "error", fileErr)
+			// On macOS the file normally does not exist, so that is not news.
+			if os.IsNotExist(fileErr) {
+				slog.Debug("Failed to update credentials file backup", "error", fileErr)
+			} else {
+				slog.Warn("Failed to update credentials file backup", "error", fileErr)
+			}
 		}
 		return nil
 	}
