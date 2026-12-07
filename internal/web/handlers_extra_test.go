@@ -11235,9 +11235,11 @@ func TestHandler_BuildAnthropicInsights_ExhaustsBeforeReset(t *testing.T) {
 	defer s.Close()
 
 	now := time.Now().UTC()
-	resetsAt := now.Add(5 * time.Hour) // 5 hours to reset
+	// 3 hours to reset: the window started 2 hours ago, so the readings
+	// below all belong to it (readings from before a window are ignored).
+	resetsAt := now.Add(3 * time.Hour)
 
-	// Insert snapshots with rapidly increasing utilization (50%/hr)
+	// Insert snapshots with rapidly increasing utilization (60%/hr)
 	// This should trigger ExhaustsFirst or high-projected paths
 	for i := 0; i < 15; i++ {
 		util := float64(i) * 5.0 // 0, 5, 10, ..., 70

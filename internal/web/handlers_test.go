@@ -8116,7 +8116,7 @@ func TestHandler_UpdateSettings_Notifications_PushChannel(t *testing.T) {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// ── computeAnthropicRate coverage (via insights with enough data) ──
+// ── Anthropic insights pace coverage (enough data for a rate) ──
 // ═══════════════════════════════════════════════════════════════════
 
 func TestHandler_Insights_Anthropic_ComputeRate(t *testing.T) {
@@ -8457,119 +8457,6 @@ func TestHandler_BuildAnthropicInsights_WithCycles(t *testing.T) {
 	}
 	if len(resp.Insights) == 0 {
 		t.Error("expected non-empty insights")
-	}
-}
-
-func TestComputeAnthropicRate_WithSnapshots(t *testing.T) {
-	t.Parallel()
-	s, _ := store.New(":memory:")
-	defer s.Close()
-
-	now := time.Now().UTC()
-	resetsAt := now.Add(3 * time.Hour)
-	// Insert snapshots within last 30 minutes with increasing utilization
-	// First at -20min, last at -5min => 15min elapsed (>5 min), all within 30min window
-	for i := 0; i < 4; i++ {
-		snapshot := &api.AnthropicSnapshot{
-			CapturedAt: now.Add(-20*time.Minute + time.Duration(i)*5*time.Minute),
-			RawJSON:    "{}",
-			Quotas: []api.AnthropicQuota{
-				{Name: "five_hour", Utilization: 10 + float64(i)*5, ResetsAt: &resetsAt},
-			},
-		}
-		_, err := s.InsertAnthropicSnapshot(snapshot)
-		if err != nil {
-			t.Fatalf("failed to insert snapshot %d: %v", i, err)
-		}
-	}
-
-	cfg := createTestConfigWithAnthropic()
-	h := NewHandler(s, nil, nil, nil, cfg)
-
-	rate := h.computeAnthropicRate("five_hour", 25.0, nil)
-
-	if !rate.HasRate {
-		t.Error("expected HasRate to be true with snapshot data")
-	}
-	if rate.Rate <= 0 {
-		t.Errorf("expected positive rate, got %f", rate.Rate)
-	}
-}
-
-func TestComputeAnthropicRate_IdleRate(t *testing.T) {
-	t.Parallel()
-	s, _ := store.New(":memory:")
-	defer s.Close()
-
-	now := time.Now().UTC()
-	resetsAt := now.Add(3 * time.Hour)
-	// Insert snapshots with no utilization change (idle)
-	// First at -20min, last at -5min => 15min elapsed, all within 30min window
-	for i := 0; i < 4; i++ {
-		snapshot := &api.AnthropicSnapshot{
-			CapturedAt: now.Add(-20*time.Minute + time.Duration(i)*5*time.Minute),
-			RawJSON:    "{}",
-			Quotas: []api.AnthropicQuota{
-				{Name: "five_hour", Utilization: 25.0, ResetsAt: &resetsAt},
-			},
-		}
-		_, err := s.InsertAnthropicSnapshot(snapshot)
-		if err != nil {
-			t.Fatalf("failed to insert snapshot %d: %v", i, err)
-		}
-	}
-
-	cfg := createTestConfigWithAnthropic()
-	h := NewHandler(s, nil, nil, nil, cfg)
-
-	rate := h.computeAnthropicRate("five_hour", 25.0, nil)
-
-	if !rate.HasRate {
-		t.Error("expected HasRate to be true even when idle")
-	}
-	if rate.Rate != 0 {
-		t.Errorf("expected rate 0 for idle, got %f", rate.Rate)
-	}
-}
-
-func TestComputeAnthropicRate_NoData(t *testing.T) {
-	t.Parallel()
-	s, _ := store.New(":memory:")
-	defer s.Close()
-
-	cfg := createTestConfigWithAnthropic()
-	h := NewHandler(s, nil, nil, nil, cfg)
-
-	rate := h.computeAnthropicRate("five_hour", 25.0, nil)
-
-	if rate.HasRate {
-		t.Error("expected HasRate to be false with no data")
-	}
-}
-
-func TestComputeAnthropicRate_FallbackToTracker(t *testing.T) {
-	t.Parallel()
-	// No store snapshots, but has tracker summary
-	h := NewHandler(nil, nil, nil, nil, createTestConfigWithAnthropic())
-
-	resetsAt := time.Now().UTC().Add(3 * time.Hour)
-	summary := &tracker.AnthropicSummary{
-		QuotaName:   "five_hour",
-		CurrentUtil: 40.0,
-		ResetsAt:    &resetsAt,
-		CurrentRate: 5.0,
-	}
-
-	rate := h.computeAnthropicRate("five_hour", 40.0, summary)
-
-	if !rate.HasRate {
-		t.Error("expected HasRate to be true from tracker fallback")
-	}
-	if rate.Rate != 5.0 {
-		t.Errorf("expected rate 5.0 from tracker, got %f", rate.Rate)
-	}
-	if rate.TimeToExhaust <= 0 {
-		t.Error("expected positive TimeToExhaust")
 	}
 }
 
@@ -10297,56 +10184,6 @@ func TestLoginRateLimiter_Clear(t *testing.T) {
 
 	if rl.IsBlocked("1.2.3.4") {
 		t.Error("expected IP to not be blocked after clear")
-	}
-}
-
-// ═══════════════════════════════════════════════════════════════════
-// ── computeAnthropicRate with derived values ──
-// ═══════════════════════════════════════════════════════════════════
-
-func TestComputeAnthropicRate_ExhaustsBeforeReset(t *testing.T) {
-	t.Parallel()
-	s, _ := store.New(":memory:")
-	defer s.Close()
-
-	now := time.Now().UTC()
-	// Reset far in the future, high burn rate
-	resetsAt := now.Add(10 * time.Hour)
-
-	// Insert snapshots with steep utilization climb
-	for i := 0; i < 4; i++ {
-		snapshot := &api.AnthropicSnapshot{
-			CapturedAt: now.Add(-20*time.Minute + time.Duration(i)*5*time.Minute),
-			RawJSON:    "{}",
-			Quotas: []api.AnthropicQuota{
-				{Name: "five_hour", Utilization: 10 + float64(i)*20, ResetsAt: &resetsAt},
-			},
-		}
-		s.InsertAnthropicSnapshot(snapshot)
-	}
-
-	cfg := createTestConfigWithAnthropic()
-	atr := tracker.NewAnthropicTracker(s, nil)
-	h := NewHandler(s, nil, nil, nil, cfg)
-	h.SetAnthropicTracker(atr)
-
-	summary := &tracker.AnthropicSummary{
-		QuotaName: "five_hour",
-		ResetsAt:  &resetsAt,
-	}
-	rate := h.computeAnthropicRate("five_hour", 70.0, summary)
-
-	if !rate.HasRate {
-		t.Error("expected HasRate to be true")
-	}
-	if rate.Rate <= 0 {
-		t.Errorf("expected positive rate, got %f", rate.Rate)
-	}
-	if rate.TimeToExhaust <= 0 {
-		t.Error("expected positive TimeToExhaust")
-	}
-	if rate.TimeToReset <= 0 {
-		t.Error("expected positive TimeToReset")
 	}
 }
 

@@ -6828,9 +6828,14 @@ func (h *Handler) anthropicTrackerFor(account int64) *tracker.AnthropicTracker {
 	return tracker.NewAnthropicTrackerForAccount(h.store, h.logger, h.anthropicResolveAccount(account))
 }
 
-// anthropicResolveAccount turns 0 (the System default) into the concrete
-// account it is right now, so one response reads one account throughout.
+// anthropicResolveAccount turns 0 (no account asked for) into the concrete
+// account shown where one fits: the System default, or the first profile
+// account when there is no System default login (see anthropicPrimaryAccount).
+// One response then reads one account throughout.
 func (h *Handler) anthropicResolveAccount(account int64) int64 {
+	if account <= 0 {
+		account = h.anthropicPrimaryAccount()
+	}
 	if account <= 0 && h.store != nil {
 		return h.store.AnthropicDefaultAccountID()
 	}
@@ -7261,8 +7266,12 @@ func (h *Handler) buildAnthropicSummaryMapForAccount(account int64) map[string]i
 	response := map[string]interface{}{}
 	if tr := h.anthropicTrackerFor(account); tr != nil && h.store != nil {
 		latest, err := h.store.QueryLatestAnthropicForAccount(account)
+		idle := h.anthropicIdleQuotas(account)
 		if err == nil && latest != nil {
 			for _, q := range latest.Quotas {
+				if idle[q.Name] {
+					continue
+				}
 				if summary, err := tr.UsageSummary(q.Name); err == nil && summary != nil {
 					response[q.Name] = buildAnthropicSummaryResponse(summary)
 				}
@@ -7314,26 +7323,18 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 	if h.store == nil {
 		return resp
 	}
-	latest, err := h.store.QueryLatestAnthropicForAccount(account)
+	// The newest value of each quota, merged across statusline samples (5-hour
+	// and weekly only) and API polls, like the quota cards: a per-model card
+	// must not come and go with whichever sample arrived last.
+	latest, err := h.store.QueryAnthropicLatestPerQuotaForAccount(account)
 	markPartial(&resp.partial, err)
-	if err != nil || latest == nil {
+	if err != nil || len(latest) == 0 {
 		resp.Insights = append(resp.Insights, insightItem{
 			Type: "info", Severity: "info",
 			Title: "Getting Started",
 			Desc:  "Keep onWatch running to collect Anthropic usage data. Insights will appear after a few snapshots.",
 		})
 		return resp
-	}
-
-	// Collect summaries for all quotas
-	quotaNames, _ := h.store.QueryAllAnthropicQuotaNamesForAccount(account)
-	summaries := map[string]*tracker.AnthropicSummary{}
-	if tr := h.anthropicTrackerFor(account); tr != nil {
-		for _, name := range quotaNames {
-			if s, err := tr.UsageSummary(name); err == nil && s != nil {
-				summaries[name] = s
-			}
-		}
 	}
 
 	// Completed periods of the 5-hour and weekly limits, for the tiles.
@@ -7349,9 +7350,9 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 
 	idle := h.anthropicIdleQuotas(account)
 	byName := map[string]api.AnthropicQuota{}
-	for _, q := range latest.Quotas {
+	for _, q := range latest {
 		if !idle[q.Name] {
-			byName[q.Name] = q
+			byName[q.Name] = api.AnthropicQuota{Name: q.Name, Utilization: q.Utilization, ResetsAt: q.ResetsAt}
 		}
 	}
 
@@ -7383,7 +7384,7 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 	// 1-2. Where the 5-hour window and the week are heading.
 	for _, name := range []string{"five_hour", "seven_day"} {
 		if q, ok := byName[name]; ok && !hidden["forecast_"+name] {
-			resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q, summaries[name]))
+			resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q))
 		}
 	}
 	// 3. How the 5-hour limit has been used this week.
@@ -7407,7 +7408,7 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 		return others[i].Name < others[j].Name
 	})
 	for _, q := range others {
-		resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q, summaries[q.Name]))
+		resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q))
 	}
 
 	// If no insights at all, add a getting-started message
@@ -7470,7 +7471,7 @@ func anthropicInsightTitle(name string) string {
 // where it is. For a weekly limit it is the pace so far, the use divided by
 // the time the week has run. Each falls back to the other. The card gives
 // one outcome: when the limit is reached, or the share used at the reset.
-func (h *Handler) anthropicPaceInsight(account int64, q api.AnthropicQuota, summary *tracker.AnthropicSummary) insightItem {
+func (h *Handler) anthropicPaceInsight(account int64, q api.AnthropicQuota) insightItem {
 	item := insightItem{Key: "forecast_" + q.Name, Type: "factual", Severity: "info", Title: anthropicInsightTitle(q.Name)}
 	util := q.Utilization
 	var resetIn time.Duration
@@ -7506,8 +7507,14 @@ func (h *Handler) anthropicPaceInsight(account int64, q api.AnthropicQuota, summ
 		}
 	}
 	recent := func() {
-		if rate := h.computeAnthropicRateForAccount(account, q.Name, util, summary); rate.HasRate {
-			perHour, known, current = rate.Rate, true, true
+		since := time.Now().Add(-30 * time.Minute)
+		if timed {
+			if start := q.ResetsAt.Add(-window); start.After(since) {
+				since = start // readings from the previous window say nothing about this one
+			}
+		}
+		if rate, ok := h.recentAnthropicRate(account, q.Name, since); ok {
+			perHour, known, current = rate, true, true
 		}
 	}
 	if q.Name == "five_hour" {
@@ -7526,6 +7533,9 @@ func (h *Handler) anthropicPaceInsight(account int64, q api.AnthropicQuota, summ
 	if !known || resetIn <= 0 {
 		item.Metric = fmt.Sprintf("%.0f%% used", util)
 		item.Desc = "The pace shows once a little more of this window has passed."
+		if resetIn <= 0 {
+			item.Desc = "No reset time is reported for this limit, so there is no forecast."
+		}
 		if util >= 80 {
 			item.Severity = "warning"
 		}
@@ -7569,6 +7579,26 @@ func (h *Handler) anthropicPaceInsight(account int64, q api.AnthropicQuota, summ
 	item.Metric = fmt.Sprintf("~%.0f%% at reset", atReset)
 	item.Desc = fmt.Sprintf("At %s (%s) you'll have used about %.0f%% when it resets.", paceWords, pace, atReset)
 	return item
+}
+
+// recentAnthropicRate is the use per hour over the readings since since: at
+// least two, five minutes apart. Readings that fall, as across a reset, give
+// no rate rather than a false "nothing used".
+func (h *Handler) recentAnthropicRate(account int64, name string, since time.Time) (float64, bool) {
+	points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(account, name, since)
+	if err != nil || len(points) < 2 {
+		return 0, false
+	}
+	first, last := points[0], points[len(points)-1]
+	elapsed := last.CapturedAt.Sub(first.CapturedAt)
+	if elapsed < 5*time.Minute {
+		return 0, false
+	}
+	delta := last.Utilization - first.Utilization
+	if delta < 0 {
+		return 0, false
+	}
+	return delta / elapsed.Hours(), true
 }
 
 // anthropicWindowsThisWeek counts the 5-hour windows used since the weekly
@@ -7642,75 +7672,6 @@ next:
 	item.Desc = fmt.Sprintf("Since your weekly limit reset %s ago you've used %d 5-hour windows, %.0f%% on average; the busiest reached %.0f%%.",
 		since, used, avg, busiest)
 	return item, true
-}
-
-// anthropicQuotaRate holds computed burn rate and forecast for an Anthropic quota.
-type anthropicQuotaRate struct {
-	Rate          float64       // %/hr (0 if idle)
-	HasRate       bool          // true if enough data to compute
-	TimeToExhaust time.Duration // time until 100% at current rate
-	TimeToReset   time.Duration // time until quota resets
-	ExhaustsFirst bool          // true if exhaustion < reset
-	ProjectedPct  float64       // projected % at reset time
-}
-
-// computeAnthropicRate computes burn rate from recent snapshots, falling back to tracker summary.
-func (h *Handler) computeAnthropicRate(quotaName string, currentUtil float64, summary *tracker.AnthropicSummary) anthropicQuotaRate {
-	return h.computeAnthropicRateForAccount(0, quotaName, currentUtil, summary)
-}
-
-// computeAnthropicRateForAccount is computeAnthropicRate for one account.
-func (h *Handler) computeAnthropicRateForAccount(account int64, quotaName string, currentUtil float64, summary *tracker.AnthropicSummary) anthropicQuotaRate {
-	var result anthropicQuotaRate
-
-	// Fill reset time from summary
-	if summary != nil && summary.ResetsAt != nil {
-		result.TimeToReset = time.Until(*summary.ResetsAt)
-	}
-
-	// Try recent snapshots (last 30 min) for a responsive burn rate
-	if h.store != nil {
-		points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(account, quotaName, time.Now().Add(-30*time.Minute))
-		if err == nil && len(points) >= 2 {
-			first := points[0]
-			last := points[len(points)-1]
-			elapsed := last.CapturedAt.Sub(first.CapturedAt)
-			if elapsed >= 5*time.Minute {
-				delta := last.Utilization - first.Utilization
-				if delta > 0 {
-					result.Rate = delta / elapsed.Hours()
-					result.HasRate = true
-				} else {
-					// Utilization didn't increase - idle
-					result.Rate = 0
-					result.HasRate = true
-				}
-			}
-		}
-	}
-
-	// Fall back to tracker's cycle-averaged rate
-	if !result.HasRate && summary != nil && summary.CurrentRate > 0 {
-		result.Rate = summary.CurrentRate
-		result.HasRate = true
-	}
-
-	// Compute derived values
-	if result.HasRate && result.Rate > 0 {
-		remaining := 100 - currentUtil
-		if remaining > 0 {
-			result.TimeToExhaust = time.Duration(remaining / result.Rate * float64(time.Hour))
-		}
-		if result.TimeToReset > 0 {
-			result.ProjectedPct = currentUtil + (result.Rate * result.TimeToReset.Hours())
-			if result.ProjectedPct > 100 {
-				result.ProjectedPct = 100
-			}
-			result.ExhaustsFirst = result.TimeToExhaust > 0 && result.TimeToExhaust < result.TimeToReset
-		}
-	}
-
-	return result
 }
 
 // severityFromPercent returns a severity string based on a usage percentage
@@ -13269,10 +13230,14 @@ func (h *Handler) loggingHistoryAnthropic(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// A per-model quota at 0% for weeks gets no column (see anthropicIdleQuotas).
+	idle := h.anthropicIdleQuotas(h.anthropicResolveAccount(h.anthropicRequestAccount(r)))
 	quotaSet := map[string]bool{}
 	for _, snap := range snapshots {
 		for _, q := range snap.Quotas {
-			quotaSet[q.Name] = true
+			if !idle[q.Name] {
+				quotaSet[q.Name] = true
+			}
 		}
 	}
 	quotaNames := make([]string, 0, len(quotaSet))

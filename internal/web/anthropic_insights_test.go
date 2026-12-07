@@ -255,3 +255,67 @@ func TestAnthropicInsights_EarlyWeekShowsUseSoFar(t *testing.T) {
 		t.Fatalf("card = %+v, want 10%% used while the week is young", card)
 	}
 }
+
+// A per-model card does not depend on which sample came last: a statusline
+// sample (5-hour and weekly only) newer than the API poll that reported
+// Weekly Fable still leaves the Fable card in place.
+func TestAnthropicInsights_PerModelCardSurvivesAStatuslineSample(t *testing.T) {
+	h, s := insightsFixture(t, quota("five_hour", 20, 4*time.Hour), quota("seven_day", 30, 5*24*time.Hour), quota("seven_day_scoped_fable", 12, 5*24*time.Hour))
+	reset5, reset7 := time.Now().UTC().Add(4*time.Hour), time.Now().UTC().Add(5*24*time.Hour)
+	if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{CapturedAt: time.Now().UTC().Add(time.Second), RawJSON: `{"_source":"statusline"}`,
+		Quotas: []api.AnthropicQuota{{Name: "five_hour", Utilization: 21, ResetsAt: &reset5}, {Name: "seven_day", Utilization: 30, ResetsAt: &reset7}}}); err != nil {
+		t.Fatal(err)
+	}
+	insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_seven_day_scoped_fable")
+}
+
+// A 5-hour reset inside the last 30 minutes is not "nothing used": readings
+// from before the reset are left out of the current pace.
+func TestAnthropicInsights_RecentPaceIgnoresTheLastWindow(t *testing.T) {
+	now := time.Now().UTC()
+	h, s := insightsFixture(t, quota("five_hour", 20, 5*time.Hour-12*time.Minute))
+	oldReset, newReset := now.Add(-12*time.Minute), now.Add(5*time.Hour-12*time.Minute)
+	for _, p := range []struct {
+		ago   time.Duration
+		util  float64
+		reset time.Time
+	}{{25 * time.Minute, 90, oldReset}, {15 * time.Minute, 92, oldReset}, {10 * time.Minute, 5, newReset}, {time.Minute, 19, newReset}} {
+		reset := p.reset
+		if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{CapturedAt: now.Add(-p.ago), RawJSON: `{}`,
+			Quotas: []api.AnthropicQuota{{Name: "five_hour", Utilization: p.util, ResetsAt: &reset}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_five_hour")
+	if strings.Contains(card.Desc, "Nothing used") || card.Metric == "~20% at reset" {
+		t.Fatalf("card = %+v, want a pace from this window's readings", card)
+	}
+}
+
+// A limit with no reset time never gets a forecast; it says so instead of
+// asking the user to wait.
+func TestAnthropicInsights_NoResetTimeSaysSo(t *testing.T) {
+	h, _ := insightsFixture(t, api.AnthropicQuota{Name: "extra_usage", Utilization: 40})
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_extra_usage")
+	if card.Metric != "40% used" || !strings.Contains(card.Desc, "No reset time") {
+		t.Fatalf("card = %+v, want 40%% used and no forecast", card)
+	}
+}
+
+// A hidden idle quota has no column in the logging table and no summary.
+func TestAnthropicIdleQuotaHiddenFromLoggingAndSummary(t *testing.T) {
+	now := time.Now().UTC()
+	h, s := insightsFixture(t, quota("five_hour", 10, 4*time.Hour), quota("seven_day", 10, 5*24*time.Hour), quota("seven_day_sonnet", 0, 5*24*time.Hour))
+	acct := s.AnthropicDefaultAccountID()
+	if _, err := s.CreateAnthropicCycleForAccount(acct, "seven_day_sonnet", now.Add(-30*24*time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	h.LoggingHistory(rr, httptest.NewRequest(http.MethodGet, "/api/logging-history?provider=anthropic&range=24h", nil))
+	if strings.Contains(rr.Body.String(), "seven_day_sonnet") {
+		t.Fatalf("logging history = %s, want no column for the idle quota", rr.Body.String())
+	}
+	if _, ok := h.buildAnthropicSummaryMapForAccount(0)["seven_day_sonnet"]; ok {
+		t.Fatal("summary still has the idle quota")
+	}
+}

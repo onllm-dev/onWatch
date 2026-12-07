@@ -11355,9 +11355,9 @@
       fields: [
         { id: "source", label: "Data Source", type: "select", options: [
           { value: "auto", text: "Auto (statusline + API fallback)" },
-          { value: "statusline", text: "Statusline Only (zero API calls)" },
+          { value: "statusline", text: "Statusline Only (no API calls for Claude Code logins)" },
           { value: "api", text: "API Only (no statusline)" }
-        ], default: "auto", hint: "Auto uses Claude Code's statusline for live data and polls the API every N cycles for supplementary quotas." },
+        ], default: "auto", hint: "Applies to the Claude Code logins on this machine. Auto uses Claude Code's statusline for live data and polls the API every N cycles for supplementary quotas. Accounts added through ANTHROPIC_TOKEN_* variables or profile files are always polled through the API." },
         { id: "api_poll_cycle_interval", label: "API Poll Cycle Interval", type: "number", min: 1, max: 100, default: 10, hint: "Full API poll every N cycles (e.g., 10 = every 10th poll). Only applies in Auto mode." },
         { id: "staleness_minutes", label: "Statusline Staleness (minutes)", type: "number", min: 1, max: 60, default: 5, hint: "How old the statusline data can be before falling back to API polling." },
         { id: "cc_detection", label: "Claude Code Detection", type: "select", options: [

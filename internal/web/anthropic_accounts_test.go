@@ -211,6 +211,13 @@ func TestAnthropicProfileOnlySetupShowsTheProfile(t *testing.T) {
 		t.Fatalf("Anthropic page without ?account= = %s, want the profile's 42%%", rr.Body.String())
 	}
 
+	// The All view's insights describe the profile too.
+	for _, it := range h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour).Insights {
+		if it.Title == "Getting Started" {
+			t.Fatalf("All view insights = %+v, want the profile's", it)
+		}
+	}
+
 	providers, _, _ := h.buildMenubarProviders(menubar.DefaultSettings(), true)
 	var shown []menubar.ProviderCard
 	for _, c := range providers {
