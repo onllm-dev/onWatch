@@ -351,3 +351,28 @@ func TestMiniMaxStore_AccountIsolation(t *testing.T) {
 		t.Error("expected nil for non-existent account")
 	}
 }
+
+// Two snapshots captured in the same instant: the later insert is the latest.
+func TestQueryLatestMiniMax_EqualCaptureTimePicksTheLaterInsert(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.Close()
+
+	at := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	var lastID int64
+	for _, used := range []int{100, 200} {
+		snap := &api.MiniMaxSnapshot{CapturedAt: at, Models: []api.MiniMaxModelQuota{{ModelName: "MiniMax-M2", Total: 1500, Used: used, Remain: 1500 - used}}}
+		if lastID, err = s.InsertMiniMaxSnapshot(snap, 2); err != nil {
+			t.Fatalf("InsertMiniMaxSnapshot: %v", err)
+		}
+	}
+	latest, err := s.QueryLatestMiniMax(2)
+	if err != nil || latest == nil {
+		t.Fatalf("QueryLatestMiniMax: %v, %v", latest, err)
+	}
+	if latest.ID != lastID {
+		t.Fatalf("latest id = %d, want the later insert %d", latest.ID, lastID)
+	}
+}
