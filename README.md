@@ -482,7 +482,7 @@ Or click the update badge in the dashboard footer when a new version is availabl
 
 `onwatch update` always leaves onWatch running: if the daemon was stopped (after a reboot, say), the update starts it rather than exiting silently.
 
-The binary validates downloaded updates by checking executable magic bytes (ELF, Mach-O, PE) before replacing itself.
+Before replacing itself, onWatch checks a downloaded update against the release's `SHA256SUMS` and its executable magic bytes (ELF, Mach-O, PE), and refuses a download over 200 MiB. A failed check leaves the installed binary untouched.
 
 **If a self-update fails to restart**, the new binary is already on disk - just restart the service manually:
 

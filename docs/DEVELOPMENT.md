@@ -449,7 +449,7 @@ onWatch includes a self-update system that downloads new releases from GitHub an
 ### Update Flow
 
 1. **Check**: Queries `https://api.github.com/repos/onllm-dev/onwatch/releases/latest` (cached for 1 hour)
-2. **Apply**: Downloads the platform-specific binary, validates magic bytes (ELF/Mach-O/PE), replaces the current binary using remove+rename (Unix) or backup-rename (Windows)
+2. **Apply**: Reads the release's `SHA256SUMS`, downloads the platform-specific binary (capped at 200 MiB), validates magic bytes (ELF/Mach-O/PE) and the SHA-256, then replaces the current binary with an atomic rename (Unix) or backup-rename (Windows). A release with no checksum for the platform is refused
 3. **Migrate**: Fixes the systemd unit file if running under systemd (`Restart=always`, `RestartSec=5`)
 4. **Restart**: `systemctl restart` under systemd, `launchctl kickstart -k` under launchd, or a fresh spawn in standalone mode
 

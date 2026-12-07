@@ -1,7 +1,10 @@
 package update
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +38,13 @@ const (
 	downloadMaxAttempts       = 2
 	checkRetryBackoff         = 2 * time.Second
 	checkMaxAttempts          = 3
+	// maxDownloadBytes caps a downloaded release binary. Release binaries are
+	// about 25 MB; the cap only stops a runaway response filling the disk.
+	maxDownloadBytes = 200 << 20
+	// checksumsAssetName is the release asset listing each binary's SHA-256
+	// (sha256sum output). Apply installs nothing that does not match it.
+	checksumsAssetName = "SHA256SUMS"
+	maxChecksumsBytes  = 64 << 10
 )
 
 var (
@@ -77,6 +87,7 @@ type Updater struct {
 	downloadTimeout      time.Duration
 	downloadRetryBackoff time.Duration
 	downloadMaxAttempts  int
+	maxDownloadBytes     int64
 
 	checkRetryBackoff time.Duration
 	checkMaxAttempts  int
@@ -106,6 +117,7 @@ func NewUpdater(version string, logger *slog.Logger) *Updater {
 		downloadTimeout:      downloadTimeout,
 		downloadRetryBackoff: downloadRetryBackoff,
 		downloadMaxAttempts:  downloadMaxAttempts,
+		maxDownloadBytes:     maxDownloadBytes,
 		checkRetryBackoff:    checkRetryBackoff,
 		checkMaxAttempts:     checkMaxAttempts,
 	}
@@ -335,8 +347,9 @@ func (u *Updater) getJSON(url string, dst any) (retryable bool, err error) {
 }
 
 // Apply downloads the latest binary and replaces the current one.
-// On Unix, uses remove+rename (safe for running binaries since the kernel
-// keeps the inode alive). Falls back to backup-rename on Windows.
+// The download must match the release's SHA256SUMS. On Unix it is renamed
+// over the running binary (the kernel keeps the old inode alive); Windows
+// falls back to backup-rename.
 func (u *Updater) Apply() error {
 	if u.currentVersion == "dev" || u.currentVersion == "" {
 		return fmt.Errorf("update.Apply: cannot update dev build")
@@ -378,6 +391,13 @@ func (u *Updater) Apply() error {
 		"binary", exePath,
 		"url", info.DownloadURL)
 
+	// The release's SHA256SUMS first: a release without a checksum for this
+	// platform is refused before the binary is fetched.
+	wantSum, err := u.expectedSHA256(info.LatestVersion)
+	if err != nil {
+		return fmt.Errorf("update.Apply: %w", err)
+	}
+
 	// Download to temp file in same directory (required for atomic rename)
 	tmpFile, err := os.CreateTemp(exeDir, "onwatch.tmp.*")
 	if err != nil {
@@ -406,15 +426,20 @@ func (u *Updater) Apply() error {
 		return fmt.Errorf("update.Apply: %w", err)
 	}
 
+	// The download must match SHA256SUMS before it can replace anything.
+	if err := verifySHA256(tmpPath, wantSum); err != nil {
+		return fmt.Errorf("update.Apply: %w", err)
+	}
+	u.logger.Info("Download checksum verified", "asset", binaryAssetName())
+
 	// Set executable permission
 	if err := os.Chmod(tmpPath, 0755); err != nil {
 		return fmt.Errorf("update.Apply: chmod: %w", err)
 	}
 
 	// Replace the binary.
-	// Strategy 1 (Unix): remove current binary then rename temp into place.
-	// On Unix, deleting a running binary is safe - the kernel keeps the inode
-	// alive until all file descriptors are closed (i.e., until this process exits).
+	// Strategy 1 (Unix): rename temp over the current binary. The running
+	// process keeps the old inode until it exits.
 	// Strategy 2 (Windows fallback): rename current to .old, rename temp to current.
 	if err := replaceBinary(exePath, tmpPath, u.logger); err != nil {
 		return fmt.Errorf("update.Apply: %w", err)
@@ -462,7 +487,7 @@ func (u *Updater) downloadWithRetry(url string, dst *os.File) (int64, error) {
 			return 0, fmt.Errorf("download truncate failed: %w", err)
 		}
 
-		written, err := u.downloadOnce(url, dst, timeout)
+		written, err := u.downloadOnce(url, dst, timeout, u.downloadLimit())
 		if err == nil {
 			return written, nil
 		}
@@ -482,8 +507,28 @@ func (u *Updater) downloadWithRetry(url string, dst *os.File) (int64, error) {
 	return 0, fmt.Errorf("download failed: %w", lastErr)
 }
 
-func (u *Updater) downloadOnce(url string, dst io.Writer, timeout time.Duration) (int64, error) {
-	dlClient := &http.Client{Timeout: timeout}
+func (u *Updater) downloadLimit() int64 {
+	if u.maxDownloadBytes > 0 {
+		return u.maxDownloadBytes
+	}
+	return maxDownloadBytes
+}
+
+// refuseHTTPSDowngrade follows redirects (release assets redirect to a CDN)
+// but never from https to plain http.
+func refuseHTTPSDowngrade(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+	}
+	return nil
+}
+
+// downloadOnce copies url into dst, refusing a body over limit bytes.
+func (u *Updater) downloadOnce(url string, dst io.Writer, timeout time.Duration, limit int64) (int64, error) {
+	dlClient := &http.Client{Timeout: timeout, CheckRedirect: refuseHTTPSDowngrade}
 	resp, err := dlClient.Get(url)
 	if err != nil {
 		return 0, err
@@ -493,12 +538,88 @@ func (u *Updater) downloadOnce(url string, dst io.Writer, timeout time.Duration)
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("download returned HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > limit {
+		return 0, fmt.Errorf("download is %d bytes, over the %d-byte size limit", resp.ContentLength, limit)
+	}
 
-	written, err := io.Copy(dst, resp.Body)
+	written, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return 0, fmt.Errorf("download write failed: %w", err)
 	}
+	if written > limit {
+		return 0, fmt.Errorf("download exceeds the %d-byte size limit", limit)
+	}
 	return written, nil
+}
+
+// expectedSHA256 fetches the release's SHA256SUMS and returns the digest it
+// lists for this platform's binary. A release without SHA256SUMS, or without
+// an entry for this platform, is refused. SHA256SUMS comes from the same
+// release as the binary, so it catches corruption and truncation, not a
+// tampered release.
+func (u *Updater) expectedSHA256(version string) ([]byte, error) {
+	attempts := u.downloadMaxAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	backoff := u.downloadRetryBackoff
+	if backoff <= 0 {
+		backoff = downloadRetryBackoff
+	}
+	timeout := u.downloadTimeout
+	if timeout <= 0 {
+		timeout = downloadTimeout
+	}
+	url := fmt.Sprintf("%s/v%s/%s", u.downloadURL, version, checksumsAssetName)
+
+	var sums bytes.Buffer
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		sums.Reset()
+		if _, err = u.downloadOnce(url, &sums, timeout, maxChecksumsBytes); err == nil {
+			return parseSHA256Sums(sums.Bytes(), binaryAssetName())
+		}
+		if attempt < attempts && isRetryableDownloadError(err) {
+			time.Sleep(backoff)
+			continue
+		}
+		break
+	}
+	return nil, fmt.Errorf("fetch %s: %w", checksumsAssetName, err)
+}
+
+// verifySHA256 checks the file at path against want.
+func verifySHA256(path string, want []byte) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open download: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("hash download: %w", err)
+	}
+	if got := h.Sum(nil); !bytes.Equal(got, want) {
+		return fmt.Errorf("checksum mismatch for %s: got %x, %s lists %x", binaryAssetName(), got, checksumsAssetName, want)
+	}
+	return nil
+}
+
+// parseSHA256Sums returns the digest that sha256sum output lists for asset,
+// in text ("digest  name") or binary ("digest *name") mode.
+func parseSHA256Sums(data []byte, asset string) ([]byte, error) {
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || strings.TrimPrefix(fields[1], "*") != asset {
+			continue
+		}
+		sum, err := hex.DecodeString(fields[0])
+		if err != nil || len(sum) != sha256.Size {
+			return nil, fmt.Errorf("%s has a malformed entry for %s", checksumsAssetName, asset)
+		}
+		return sum, nil
+	}
+	return nil, fmt.Errorf("%s has no entry for %s", checksumsAssetName, asset)
 }
 
 func isRetryableDownloadError(err error) bool {
@@ -519,24 +640,23 @@ func isRetryableDownloadError(err error) bool {
 }
 
 // replaceBinary replaces the binary at exePath with the one at tmpPath.
-// Tries remove+rename first (works on Unix), falls back to backup-rename (Windows).
+// Tries an atomic rename over the old binary first (Unix), and falls back to
+// backup-rename (Windows, where a running binary cannot be replaced).
 func replaceBinary(exePath, tmpPath string, logger *slog.Logger) error {
 	// Clean up any leftover .old file from a previous failed update
 	backupPath := exePath + ".old"
 	os.Remove(backupPath)
 
-	// Strategy 1: Remove current, move new into place (Unix-safe)
-	if err := os.Remove(exePath); err == nil {
-		if err := os.Rename(tmpPath, exePath); err != nil {
-			logger.Error("CRITICAL: removed old binary but failed to place new one",
-				"exePath", exePath, "tmpPath", tmpPath, "error", err)
-			return fmt.Errorf("replace failed after remove: %w (binary may be missing, restore from %s)", err, tmpPath)
-		}
+	// Strategy 1: rename over the current binary. On Unix this swaps the
+	// directory entry atomically: the running process keeps its inode, and
+	// there is never a moment with no binary at exePath.
+	err := os.Rename(tmpPath, exePath)
+	if err == nil {
 		return nil
 	}
 
-	// Strategy 2: Backup rename (required on Windows where running binaries can't be deleted)
-	logger.Info("Remove failed, trying backup-rename strategy", "path", exePath)
+	// Strategy 2: Backup rename (required on Windows where running binaries can't be replaced)
+	logger.Info("Rename over the binary failed, trying backup-rename strategy", "path", exePath, "error", err)
 	if err := renameWithRetry(exePath, backupPath, logger); err != nil {
 		return fmt.Errorf("backup rename %s → %s: %w", exePath, backupPath, err)
 	}
@@ -837,13 +957,18 @@ func githubToken() string {
 	return strings.TrimSpace(os.Getenv("GH_TOKEN"))
 }
 
-// binaryDownloadURL constructs the download URL for the current platform.
-func (u *Updater) binaryDownloadURL(version string) string {
+// binaryAssetName is the release asset name of the current platform's binary.
+func binaryAssetName() string {
 	name := fmt.Sprintf("onwatch-%s-%s", runtime.GOOS, runtime.GOARCH)
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	return fmt.Sprintf("%s/v%s/%s", u.downloadURL, version, name)
+	return name
+}
+
+// binaryDownloadURL constructs the download URL for the current platform.
+func (u *Updater) binaryDownloadURL(version string) string {
+	return fmt.Sprintf("%s/v%s/%s", u.downloadURL, version, binaryAssetName())
 }
 
 // compareVersions compares two semver strings.

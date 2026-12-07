@@ -1,6 +1,8 @@
 package update
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -674,12 +677,17 @@ func TestApply_DownloadAndReplace(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		wantAsset += ".exe"
 	}
+	sum := sha256.Sum256(payload)
+	sums := hex.EncodeToString(sum[:]) + "  " + path.Base(wantAsset) + "\n"
 	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != wantAsset {
+		switch r.URL.Path {
+		case wantAsset:
+			w.Write(payload)
+		case "/v99.0.0/SHA256SUMS":
+			w.Write([]byte(sums))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		w.Write(payload)
 	}))
 	defer dlSrv.Close()
 

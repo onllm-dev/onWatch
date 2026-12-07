@@ -61,6 +61,10 @@ func TestApply_DownloadFailures(t *testing.T) {
 		apiSrv := newUpdateVersionServer(t, "99.0.1")
 		defer apiSrv.Close()
 		dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
+				_, _ = w.Write([]byte(sha256Line(nil, binaryAssetName())))
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer dlSrv.Close()
@@ -79,6 +83,10 @@ func TestApply_DownloadFailures(t *testing.T) {
 		apiSrv := newUpdateVersionServer(t, "99.0.2")
 		defer apiSrv.Close()
 		dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
+				_, _ = w.Write([]byte(sha256Line([]byte("not-a-binary"), binaryAssetName())))
+				return
+			}
 			_, _ = w.Write([]byte("not-a-binary"))
 		}))
 		defer dlSrv.Close()
@@ -397,23 +405,6 @@ func TestFakeExecCommandHelperSanity(t *testing.T) {
 	}
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("helper command run failed: %v", err)
-	}
-}
-
-func TestReplaceBinary_RemoveThenRenameFailure(t *testing.T) {
-	dir := t.TempDir()
-	exePath := filepath.Join(dir, "onwatch")
-	if err := os.WriteFile(exePath, []byte("old"), 0o755); err != nil {
-		t.Fatalf("write exe: %v", err)
-	}
-	tmpPath := filepath.Join(dir, "missing.tmp")
-
-	err := replaceBinary(exePath, tmpPath, slog.Default())
-	if err == nil || !strings.Contains(err.Error(), "replace failed after remove") {
-		t.Fatalf("replaceBinary() error = %v", err)
-	}
-	if _, statErr := os.Stat(exePath); !os.IsNotExist(statErr) {
-		t.Fatalf("expected exePath to be removed, stat err = %v", statErr)
 	}
 }
 
