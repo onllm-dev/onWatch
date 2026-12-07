@@ -3859,7 +3859,11 @@ select.settings-input {
   gap: 4px;
   padding: 4px 8px 4px 10px;
   border: 1px solid var(--border-default);
-  background: var(--surface-inset);
+  /* On the page background the inset surface nearly vanishes in light mode;
+     the card surface and a border mixed from the text color show in both. */
+  border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+  background: var(--surface-card);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
   color: var(--text-primary);
   font-size: var(--text-caption);
   font-weight: 500;
@@ -3871,7 +3875,7 @@ select.settings-input {
 }
 
 .codex-profile-trigger:hover {
-  background: var(--surface-card);
+  background: var(--surface-raised);
   border-color: var(--accent-teal);
 }
 

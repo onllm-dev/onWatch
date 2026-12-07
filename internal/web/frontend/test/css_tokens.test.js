@@ -243,3 +243,14 @@ describe('insight rows layout', () => {
     expect(body).toMatch(/\.insights-more-btn\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
   });
 });
+
+// The account picker sits on the page background. In light mode the inset
+// surface is nearly the page color, so the trigger uses the card surface and
+// a border mixed from the text color, which stands out in both themes.
+describe('account picker trigger', () => {
+  it('stands out from the page background', () => {
+    const block = rule('.codex-profile-trigger');
+    expect(block).toMatch(/background:\s*var\(--surface-card\)/);
+    expect(block).toMatch(/border-color:\s*color-mix\(in srgb, var\(--text-primary\)/);
+  });
+});
