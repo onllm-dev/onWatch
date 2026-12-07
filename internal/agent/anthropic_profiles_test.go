@@ -432,3 +432,187 @@ func TestAnthropicRunner_RunsProfilesWithoutADefaultAgent(t *testing.T) {
 		t.Fatal("runner did not stop")
 	}
 }
+
+// A profile is read as a plain file every time, not only when it is first
+// found: replacing it later with a symlink (say, to a Claude login's own
+// credentials) does not hand that login's tokens to the profile agent.
+func TestReadAnthropicProfileCredentials_RefusesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	login := filepath.Join(dir, "login.json")
+	if err := os.WriteFile(login, []byte(`{"claudeAiOauth":{"accessToken":"cc","refreshToken":"cc-r"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "work.json")
+	if err := os.Symlink(login, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if creds := ReadAnthropicProfileCredentials(path); creds != nil {
+		t.Fatalf("read %+v through a symlink", creds)
+	}
+}
+
+// A profiles dir that is itself a symlink is not used.
+func TestLoadAnthropicProfiles_RefusesASymlinkedDir(t *testing.T) {
+	real := t.TempDir()
+	if err := os.WriteFile(filepath.Join(real, "work.json"), []byte(`{"claudeAiOauth":{"accessToken":"x"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), AnthropicProfilesDirName)
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if got := LoadAnthropicProfiles(link, nil); len(got) != 0 {
+		t.Fatalf("profiles = %+v, want none from a symlinked dir", got)
+	}
+}
+
+// Two profiles holding the same tokens would each spend the same one-time
+// refresh token. Only the first (by name) is kept.
+func TestDropDuplicateAnthropicProfiles(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"alpha": `{"claudeAiOauth":{"accessToken":"a1","refreshToken":"shared"}}`,
+		"beta":  `{"claudeAiOauth":{"accessToken":"b1","refreshToken":"shared"}}`,
+		"gamma": `{"claudeAiOauth":{"accessToken":"a1","refreshToken":"g"}}`,
+		"delta": `{"claudeAiOauth":{"accessToken":"d1","refreshToken":"d"}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := DropDuplicateAnthropicProfiles(LoadAnthropicProfiles(dir, nil), nil)
+	var names []string
+	for _, p := range got {
+		names = append(names, p.Name)
+	}
+	if len(names) != 2 || names[0] != "alpha" || names[1] != "delta" {
+		t.Fatalf("profiles = %v, want alpha and delta", names)
+	}
+}
+
+// A profile sharing a refresh token with a Claude login on this machine is
+// skipped at startup, and the refresh guard refuses to spend it later (the
+// overlap can appear after startup).
+func TestAnthropicProfileRefreshTokenOverlap(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, access, refresh string) {
+		t.Helper()
+		body := `{"claudeAiOauth":{"accessToken":"` + access + `","refreshToken":"` + refresh + `"}}`
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("work", "w-access", "cc-refresh")
+	write("solo", "s-access", "s-refresh")
+	profiles := LoadAnthropicProfiles(dir, nil)
+	kept := SkipLocalLoginProfiles(profiles, []string{"cc-access", "cc-refresh"}, nil)
+	if len(kept) != 1 || kept[0].Name != "solo" {
+		t.Fatalf("kept = %+v, want only solo", kept)
+	}
+
+	var solo AnthropicAccountProfile
+	for _, p := range profiles {
+		if p.Name == "solo" {
+			solo = p
+		}
+	}
+	local := []string{"cc-access", "cc-refresh"}
+	guard := AnthropicProfileRefreshGuard(solo, profiles, func() []string { return local }, nil)
+	if !guard("") {
+		t.Fatal("guard refused a profile that shares nothing")
+	}
+	local = append(local, "s-refresh") // a local login now holds the same token
+	if guard("") {
+		t.Fatal("guard allowed spending a refresh token a local login holds")
+	}
+	write("other", "o-access", "s-refresh2")
+	local = []string{"cc-access"}
+	write("work", "w-access", "s-refresh") // another profile now holds it
+	if guard("") {
+		t.Fatal("guard allowed spending a refresh token another profile holds")
+	}
+}
+
+// A refresh that finishes after another writer stored a different login (a
+// /login, or a replaced profile file) does not overwrite it: the stored pair
+// wins and the agent switches to it.
+func TestAnthropicAgent_RefreshDoesNotOverwriteANewerLogin(t *testing.T) {
+	ag := NewAnthropicAgent(api.NewAnthropicClient("access-a", slog.Default()), nil, nil, time.Minute, nil, nil)
+	var writes int
+	ag.SetCredentialsWriter(func(string, string, int) error { writes++; return nil })
+	ag.SetCredentialsRefresh(func() *api.AnthropicCredentials {
+		return &api.AnthropicCredentials{AccessToken: "access-b", RefreshToken: "refresh-b"}
+	})
+	ag.lastToken = "access-a"
+
+	ag.applyRefreshedTokens(&api.OAuthTokenResponse{AccessToken: "access-a2", RefreshToken: "refresh-a2", ExpiresIn: 3600}, "access-a")
+
+	if writes != 0 {
+		t.Fatalf("writer called %d times, want the newer stored login left alone", writes)
+	}
+	if ag.lastToken != "access-b" {
+		t.Fatalf("lastToken = %q, want the stored login's", ag.lastToken)
+	}
+}
+
+// Seeding never writes through a symlinked profiles dir.
+func TestSeedAnthropicProfilesFromEnv_RefusesASymlinkedDir(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), AnthropicProfilesDirName)
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if names := SeedAnthropicProfilesFromEnv(link, []string{"ANTHROPIC_TOKEN_WORK=secret"}, nil); len(names) != 0 {
+		t.Fatalf("seeded %v through a symlinked dir", names)
+	}
+	if entries, _ := os.ReadDir(real); len(entries) != 0 {
+		t.Fatalf("seeding wrote %d files into the symlink's target", len(entries))
+	}
+}
+
+// The guard checks the exact refresh token about to be spent, and refuses
+// when the profile cannot be read.
+func TestAnthropicProfileRefreshGuard_ChecksTheTokenSpent(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, access, refresh string) {
+		t.Helper()
+		body := `{"claudeAiOauth":{"accessToken":"` + access + `","refreshToken":"` + refresh + `"}}`
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("work", "w-access", "w-refresh")
+	write("other", "o-access", "o-refresh")
+	profiles := LoadAnthropicProfiles(dir, nil)
+	var work AnthropicAccountProfile
+	for _, p := range profiles {
+		if p.Name == "work" {
+			work = p
+		}
+	}
+	guard := AnthropicProfileRefreshGuard(work, profiles, func() []string { return []string{"cc-refresh"} }, nil)
+	if !guard("w-refresh") || !guard("") {
+		t.Fatal("guard refused the profile's own token")
+	}
+	if guard("cc-refresh") {
+		t.Fatal("guard allowed spending a local login's refresh token")
+	}
+	if guard("o-access") {
+		t.Fatal("guard allowed a token another profile holds as its access token")
+	}
+	if err := os.Remove(work.Path); err != nil {
+		t.Fatal(err)
+	}
+	if guard("") {
+		t.Fatal("guard allowed a refresh although the profile could not be read")
+	}
+}
+
+// Without ANTHROPIC_TOKEN_<NAME> nothing is created.
+func TestSeedAnthropicProfilesFromEnv_NoSeedCreatesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), AnthropicProfilesDirName)
+	SeedAnthropicProfilesFromEnv(dir, []string{"ANTHROPIC_TOKEN=x", "HOME=/tmp"}, nil)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("profiles dir created without a seed (err %v)", err)
+	}
+}

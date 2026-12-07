@@ -69,8 +69,11 @@ switch up from `~/.claude.json` on its next poll.
 
 Right after a switch onWatch errs on the side of dropping data. It drops a
 statusline sample written before the switch, and a usage reading taken while
-Claude Code is still writing the new token. The next sample or poll fills
-the gap. The same applies to a `/login` inside any other config dir.
+Claude Code is still writing the new login. A new token is used for usage
+readings only after it has stood for about two minutes with the login
+unchanged, since `/login` can write the token before the login. The next
+sample or poll fills the gap. The same applies to a `/login` inside any
+other config dir.
 
 With an explicit `ANTHROPIC_TOKEN`, the System default is that token's
 account, whoever is signed in to `~/.claude`. It takes the first login it
@@ -125,16 +128,24 @@ The file uses the Claude Code layout:
 When the file has `subscriptionType` or `rateLimitTier`, as Claude Code's does,
 the account is labelled with its plan, for example `work (Max 5x)`.
 
-Profile files must be regular files: symlinks are ignored. When onWatch loads
-the profiles it removes group and other access: the directory becomes `0700`
-and each profile `0600`. A profile it cannot make private is ignored.
+Profile files must be regular files, and the profiles directory must not be a
+symlink: onWatch never follows a symlink here, not even after startup. When
+onWatch loads the profiles it removes group and other access: the directory
+becomes `0700` and each profile `0600`. A profile or directory it cannot make
+private is ignored.
 
 > [!WARNING]
 > Once onWatch refreshes a copied token, the copy on the other machine stops
 > working, because refresh tokens rotate. Use a login dedicated to onWatch, or
-> make sure only one place refreshes it. A profile that holds the current token
-> of a Claude login on this machine is ignored, because that login is tracked
-> already and refreshing its token would sign Claude Code out.
+> make sure only one place refreshes it. onWatch protects the logins it can
+> see. A profile is ignored when it holds the access or refresh token of a
+> Claude login on this machine (that login is tracked already, and refreshing
+> its token would sign Claude Code out), and when it holds the same tokens as
+> another profile. The same check runs again before every refresh.
+
+The profile name is the account. Its history stays under that name, so when
+you track a different Claude account, give it a new name rather than putting
+its credentials into an existing profile.
 
 ### How profile accounts are polled
 

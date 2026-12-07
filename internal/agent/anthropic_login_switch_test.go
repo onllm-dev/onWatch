@@ -311,6 +311,8 @@ func TestAnthropicAgent_WaitsForTheNewTokenAfterASwitch(t *testing.T) {
 		t.Fatal("B got a response fetched with A's token")
 	}
 	token.Store("tok-b")
+	ag.poll(context.Background())                                                 // the new token must stand a moment first
+	ag.externalTokenAt = time.Now().Add(-anthropicLoginSwitchGrace - time.Second) // ...and has now
 	ag.poll(context.Background())
 	if snap, _ := st.QueryLatestAnthropicForAccount(b); snap == nil {
 		t.Fatal("B got nothing once its token was in place")
@@ -376,5 +378,82 @@ func TestAnthropicAccountRouter_RestartDropsSamplesFromBeforeASwitchWhileStopped
 	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if id, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, switchedAt.Add(-time.Minute)); err == nil {
 		t.Fatalf("pre-switch sample went to account %d, want it dropped", id)
+	}
+}
+
+// Before the default agent has noticed a /login in ~/.claude, another dir
+// signed in to the new account is not the System default's: the default is
+// still the previous account until the switch is recorded.
+func TestAnthropicAccountRouter_OtherDirBeforeTheSwitchIsRecorded(t *testing.T) {
+	logins := newClaudeLogins(t, "uuid-a")
+	other := logins.profile(t, "p1", "uuid-b", "default_claude_max_5x")
+	r, st := newRouterForTest(t)
+	r.SyncDefault()
+	a := st.AnthropicDefaultAccountID()
+	switchClaudeLogin(t, logins.home, "uuid-b", "Bob", "default_claude_max_5x", time.Now().Add(time.Minute))
+
+	id, isDefault, err := r.ResolveDir(filepath.Dir(filepath.Dir(filepath.Dir(other))))
+	if err != nil || isDefault || id == a {
+		t.Fatalf("other dir = %d, default %v, err %v; want B's own account, not A %d", id, isDefault, err, a)
+	}
+}
+
+// If recording the switch fails, samples are dropped rather than stored under
+// the account that was the System default before it.
+func TestAnthropicAccountRouter_FailedSwitchFailsClosed(t *testing.T) {
+	logins := newClaudeLogins(t, "uuid-a")
+	r, st := newRouterForTest(t)
+	r.SyncDefault()
+	switchClaudeLogin(t, logins.home, "uuid-b", "Bob", "default_claude_max_5x", time.Now().Add(time.Minute))
+	st.Close() // every store write now fails
+
+	if _, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, time.Now().Add(2*time.Minute)); err == nil {
+		t.Fatal("a sample was attributed although the switch could not be recorded")
+	}
+	if err := r.SyncDefault(); err == nil {
+		t.Fatal("SyncDefault reported success although the switch could not be recorded")
+	}
+}
+
+// A new token in ~/.claude's credentials can be a /login whose identity file
+// is not written yet. The System default does not store a reading made with
+// it until it has stood for the grace period with the login unchanged.
+func TestAnthropicAgent_HoldsANewStoredTokenForTheGrace(t *testing.T) {
+	newClaudeLogins(t, "uuid-a")
+	usage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(anthropicResponse(40, 1)))
+	}))
+	defer usage.Close()
+	st, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := api.NewAnthropicClient("tok-a", logger, api.WithAnthropicBaseURL(usage.URL+"/api/oauth/usage"))
+	ag := NewAnthropicAgent(client, st, tracker.NewAnthropicTracker(st, logger), time.Minute, logger, nil)
+	ag.SetAccountRouter(NewAnthropicAccountRouter(st, logger))
+	var token atomic.Value
+	token.Store("tok-a")
+	ag.SetTokenRefresh(func() string { return token.Load().(string) })
+
+	count := func() int {
+		points, _ := st.QueryAnthropicUtilizationSeriesForAccount(st.AnthropicDefaultAccountID(), "five_hour", time.Now().Add(-time.Hour))
+		return len(points)
+	}
+	ag.poll(context.Background())
+	if count() != 1 {
+		t.Fatalf("first poll stored %d snapshots, want 1 (the first token read is not a change)", count())
+	}
+	token.Store("tok-b")
+	ag.poll(context.Background())
+	if count() != 1 {
+		t.Fatalf("stored a reading made with a token that just appeared (%d snapshots)", count())
+	}
+	ag.externalTokenAt = time.Now().Add(-anthropicLoginSwitchGrace - time.Second)
+	ag.poll(context.Background())
+	if count() != 2 {
+		t.Fatalf("after the grace the reading was not stored (%d snapshots)", count())
 	}
 }

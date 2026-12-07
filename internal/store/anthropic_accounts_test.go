@@ -414,3 +414,39 @@ func TestQueryAnthropicIdleQuotas_ExactBoundary(t *testing.T) {
 		t.Fatalf("idle = %v, want before idle and inside visible", idle)
 	}
 }
+
+// Rows an older onWatch writes after a downgrade have no account; they are
+// the login signed in to ~/.claude, which is the saved System default, not
+// necessarily the row named "default".
+func TestAnthropicDowngradeRowsGoToTheSavedDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "onwatch.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnsureAnthropicAccount("uuid-a", "A", true); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.EnsureAnthropicAccount("uuid-b", "B", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO anthropic_snapshots (captured_at, raw_json, quota_count, account_id) VALUES (?, '{}', 0, 0)`,
+		time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var owner int64
+	if err := s.db.QueryRow(`SELECT account_id FROM anthropic_snapshots ORDER BY id DESC LIMIT 1`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if owner != b {
+		t.Fatalf("downgrade row went to %d, want the saved default B %d", owner, b)
+	}
+}

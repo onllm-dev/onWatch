@@ -45,7 +45,28 @@ type anthropicLoginPollState struct {
 	nextAt     time.Time
 	rateLimits int    // consecutive 429s
 	badToken   string // a token the API rejected; skipped until the stored one changes
+
+	// account and token are what the dir held at the last stored poll. A
+	// /login there to another account rewrites the identity file and the
+	// token, in either order:
+	//   - identity first: until the token changes too (fromToken is the old
+	//     one), a response would be the previous account's;
+	//   - token first: a new token under an unchanged identity can be the
+	//     next account's, or just Claude Code refreshing it. It is used only
+	//     once it has stood for anthropicLoginSwitchGrace (seenToken first
+	//     appeared at changedAt) with the identity unchanged.
+	account   int64
+	token     string
+	awaiting  bool
+	fromToken string
+	seenToken string
+	changedAt time.Time
 }
+
+// anthropicLoginSwitchGrace is how long a new token must stand, with the
+// login unchanged, before a reading made with it is stored. A /login writes
+// the identity file and the token within seconds of each other.
+const anthropicLoginSwitchGrace = 2 * time.Minute
 
 // Defaults: one poll per login every 5 minutes stays well inside the usage
 // endpoint's per-token limit (about 5 requests before a 429 window), which
@@ -192,6 +213,26 @@ func (p *AnthropicAccountPoller) pollDir(ctx context.Context, dir string, st *an
 		next = now.Add(p.credsRetry)
 		return
 	}
+	if st.account != 0 && st.account != accountID && !st.awaiting {
+		st.awaiting, st.fromToken = true, st.token
+	}
+	if st.awaiting {
+		if creds.AccessToken == st.fromToken {
+			p.logger.Debug("Claude login changed; waiting for its new token", "account", accountID)
+			next = now.Add(anthropicLoginSwitchGrace)
+			return
+		}
+		st.awaiting, st.fromToken = false, ""
+	}
+	if st.token != "" && creds.AccessToken != st.token {
+		if creds.AccessToken != st.seenToken {
+			st.seenToken, st.changedAt = creds.AccessToken, now
+		}
+		if now.Sub(st.changedAt) < anthropicLoginSwitchGrace {
+			next = now.Add(anthropicLoginSwitchGrace)
+			return
+		}
+	}
 	if creds.AccessToken == st.badToken {
 		return // rejected before; Claude Code has not refreshed it yet
 	}
@@ -236,6 +277,7 @@ func (p *AnthropicAccountPoller) pollDir(ctx context.Context, dir string, st *an
 		p.logger.Error("Failed to store a usage API snapshot for a Claude login", "account", accountID, "error", err)
 		return
 	}
+	st.account, st.token, st.seenToken = accountID, creds.AccessToken, ""
 	p.logger.Info("Anthropic poll complete", "source", "api", "account", accountID, "quota_count", len(snapshot.Quotas))
 	if p.notifier != nil {
 		label := p.router.DirLabel(dir)

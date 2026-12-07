@@ -160,12 +160,21 @@ type AnthropicAgent struct {
 	// previous account's.
 	awaitingToken     bool
 	switchedFromToken string
+	// externalTokenAt is when another writer (Claude Code, or a /login)
+	// last put a new token in ~/.claude's credentials. A /login can write
+	// the token before the identity file, so a reading made with a token
+	// younger than anthropicLoginSwitchGrace is not stored.
+	externalTokenAt time.Time
 
 	// credsWriter persists a rotated OAuth pair. nil writes Claude Code's
 	// credentials (api.WriteAnthropicCredentials); a profile account writes
 	// its own file, so one account's one-time refresh tokens never land in
 	// another's store.
 	credsWriter func(accessToken, refreshToken string, expiresIn int) error
+
+	// refreshGuard, when set, must allow every OAuth refresh, given the
+	// refresh token about to be spent ("" for the stored one).
+	refreshGuard func(refreshToken string) bool
 }
 
 // defaultReauthHint is what the System default's auth alerts tell the user.
@@ -554,12 +563,33 @@ func unsavedRefreshBackoffFor(count int) time.Duration {
 	return backoff
 }
 
-// autoRefreshAllowed reports whether OAuth refresh-and-write is enabled in settings.
+// autoRefreshAllowed reports whether OAuth refresh-and-write is enabled in
+// settings, and the account's refresh guard (see SetRefreshGuard) agrees.
 func (a *AnthropicAgent) autoRefreshAllowed() bool {
+	if a.refreshGuard != nil && !a.refreshGuard("") {
+		return false
+	}
 	if a.store == nil {
 		return true
 	}
 	return a.store.AutoRefreshTokensEnabled()
+}
+
+// SetRefreshGuard adds a check that every OAuth refresh must pass, such as
+// AnthropicProfileRefreshGuard for a profile account.
+func (a *AnthropicAgent) SetRefreshGuard(fn func(refreshToken string) bool) { a.refreshGuard = fn }
+
+// errRefreshRefused is returned when the refresh guard refuses the exact
+// refresh token about to be spent.
+var errRefreshRefused = errors.New("anthropic: OAuth refresh refused by the account's refresh guard")
+
+// refreshOAuth spends refreshToken at the OAuth endpoint, after the refresh
+// guard has checked that exact token. Every refresh goes through here.
+func (a *AnthropicAgent) refreshOAuth(ctx context.Context, refreshToken string) (*api.OAuthTokenResponse, error) {
+	if a.refreshGuard != nil && !a.refreshGuard(refreshToken) {
+		return nil, errRefreshRefused
+	}
+	return api.RefreshAnthropicToken(ctx, refreshToken)
 }
 
 // claudeCodeRunning reports whether the Claude Code CLI is executing, using the
@@ -650,6 +680,20 @@ func (a *AnthropicAgent) refreshTokenFor(creds *api.AnthropicCredentials) string
 // minting another one-time token while this pair is unsaved only risks losing
 // more of them.
 func (a *AnthropicAgent) applyRefreshedTokens(newTokens *api.OAuthTokenResponse, supersededToken string) {
+	// Another writer may have stored a different login while the refresh was
+	// in flight (a /login, or a replaced profile file). Writing the refreshed
+	// pair would overwrite it; that login wins, and the refreshed pair, which
+	// belongs to the login just replaced, is dropped.
+	if a.credsRefresh != nil {
+		if cur := a.credsRefresh(); cur != nil && cur.AccessToken != "" &&
+			cur.AccessToken != supersededToken && cur.AccessToken != a.pendingAccessToken {
+			a.logger.Info("Stored Anthropic credentials changed during an OAuth refresh; keeping them")
+			a.clearPendingTokens()
+			a.client.SetToken(cur.AccessToken)
+			a.lastToken = cur.AccessToken
+			return
+		}
+	}
 	if err := a.writeCredentials(newTokens.AccessToken, newTokens.RefreshToken, newTokens.ExpiresIn); err != nil {
 		a.unsavedRefreshCount++
 		backoff := unsavedRefreshBackoffFor(a.unsavedRefreshCount)
@@ -780,7 +824,7 @@ func (a *AnthropicAgent) tryOAuthRecovery(ctx context.Context, source string) bo
 	}
 
 	a.logger.Info("Attempting OAuth refresh to recover from auth failures", "source", source)
-	newTokens, err := api.RefreshAnthropicToken(ctx, refreshToken)
+	newTokens, err := a.refreshOAuth(ctx, refreshToken)
 	if err != nil {
 		a.noteOAuthRefreshFailure(err, source)
 		return false
@@ -864,7 +908,7 @@ func (a *AnthropicAgent) proactiveRefresh(ctx context.Context, creds *api.Anthro
 	a.logger.Info("Token expiring soon, attempting proactive OAuth refresh",
 		"expires_in", creds.ExpiresIn.Round(time.Second))
 
-	newTokens, err := api.RefreshAnthropicToken(ctx, a.refreshTokenFor(creds))
+	newTokens, err := a.refreshOAuth(ctx, a.refreshTokenFor(creds))
 	if err != nil {
 		if errors.Is(err, api.ErrOAuthRateLimited) {
 			a.rateLimitFailCount++
@@ -917,11 +961,16 @@ func (a *AnthropicAgent) proactiveRefresh(ctx context.Context, creds *api.Anthro
 // instead of continuing the previous one's. The open usage session belongs to
 // the previous account and is closed, and the API schedule is read again for
 // the new one.
-func (a *AnthropicAgent) syncDefaultLogin() {
+//
+// It reports false when a changed login could not be recorded; the poll then
+// stores nothing, since the System default still names the previous account.
+func (a *AnthropicAgent) syncDefaultLogin() bool {
 	if a.accountID != 0 || a.accounts == nil || a.store == nil {
-		return
+		return true
 	}
-	a.accounts.SyncDefault()
+	if err := a.accounts.SyncDefault(); err != nil {
+		return false
+	}
 	id := a.store.AnthropicDefaultAccountID()
 	if a.defaultSeen != 0 && id != a.defaultSeen {
 		if a.sm != nil {
@@ -933,8 +982,53 @@ func (a *AnthropicAgent) syncDefaultLogin() {
 			a.awaitingToken = true
 			a.switchedFromToken = a.lastToken
 		}
+		a.forgetAlertState()
 	}
 	a.defaultSeen = id
+	return true
+}
+
+// forgetAlertState clears the System default's alert history after a /login
+// switch: the alerts sent were the previous account's, and must not keep the
+// new account's from firing.
+func (a *AnthropicAgent) forgetAlertState() {
+	names, err := a.store.QueryAllAnthropicQuotaNamesForAccount(a.defaultSeen)
+	if err != nil {
+		return
+	}
+	if cur, err := a.store.QueryAllAnthropicQuotaNamesForAccount(a.store.AnthropicDefaultAccountID()); err == nil {
+		names = append(names, cur...)
+	}
+	for _, name := range names {
+		if err := a.store.ClearNotificationLog("anthropic", name); err != nil {
+			a.logger.Warn("Failed to clear Anthropic alert history after a login switch", "quota", name, "error", err)
+		}
+	}
+}
+
+// tokenTooNew reports, for the System default, whether the stored token is
+// younger than anthropicLoginSwitchGrace: it may belong to a /login whose
+// identity file is not written yet, so the usage API is not asked with it
+// and nothing made with it is stored. The next API poll is then due at once
+// rather than in N cycles.
+func (a *AnthropicAgent) tokenTooNew() bool {
+	if a.accountID != 0 || a.accounts == nil || a.externalTokenAt.IsZero() ||
+		time.Since(a.externalTokenAt) >= anthropicLoginSwitchGrace {
+		return false
+	}
+	a.logger.Debug("Stored Anthropic token is new; waiting before using it")
+	a.lastAPIPoll, a.lastAPIPollRead = time.Time{}, true
+	return true
+}
+
+// snapshotAccount is the account this poll's snapshots are stored under: the
+// agent's own, or for the System default the account it was checked to be at
+// the start of the poll (never "whatever the default is at insert time").
+func (a *AnthropicAgent) snapshotAccount() int64 {
+	if a.accountID == 0 && a.accounts != nil && a.defaultSeen > 0 {
+		return a.defaultSeen
+	}
+	return a.accountID
 }
 
 // defaultLoginUnchanged reports whether ~/.claude is still signed in to the
@@ -944,7 +1038,9 @@ func (a *AnthropicAgent) defaultLoginUnchanged() bool {
 	if a.accountID != 0 || a.accounts == nil || a.store == nil {
 		return true
 	}
-	a.accounts.SyncDefault()
+	if err := a.accounts.SyncDefault(); err != nil {
+		return false
+	}
 	return a.store.AnthropicDefaultAccountID() == a.defaultSeen
 }
 
@@ -955,7 +1051,9 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 	}
 
 	// Notice a /login switch in ~/.claude before anything is stored.
-	a.syncDefaultLogin()
+	if !a.syncDefaultLogin() {
+		return
+	}
 
 	// Save a refreshed pair that an earlier poll could not persist.
 	a.retryPendingSave()
@@ -985,6 +1083,13 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 			// Dedupe uses the raw mtime so a future (clamped) mtime still dedupes.
 			rawMtime, _ := readStatuslineMtime(a.statuslinePath)
 			snapshot := statuslineToSnapshot(rl, readStatuslineCapturedAt(a.statuslinePath, now))
+			if !a.defaultLoginUnchanged() {
+				// Resolving this sample noticed a /login in ~/.claude: the
+				// next poll records the switch and stores the new account's
+				// samples under it.
+				return
+			}
+			snapshot.AccountID = a.snapshotAccount()
 			inserted, err := a.insertStatuslineSnapshot(snapshot, rawMtime)
 			if err != nil {
 				a.logger.Error("Failed to insert statusline snapshot", "error", err)
@@ -1076,6 +1181,9 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 			newToken = a.lastToken
 		}
 		if newToken != "" && newToken != a.lastToken {
+			if a.lastToken != "" {
+				a.externalTokenAt = time.Now()
+			}
 			a.client.SetToken(newToken)
 			a.lastToken = newToken
 			// A genuinely different stored token means Claude Code or another
@@ -1103,6 +1211,10 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 	// If auth is paused, skip polling until credentials change or a bounded
 	// OAuth recovery attempt succeeds.
 	if a.authPaused && !a.tryPausedAuthRecovery(ctx) {
+		return
+	}
+
+	if a.tokenTooNew() {
 		return
 	}
 
@@ -1158,6 +1270,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 						a.logger.Info("Stored Anthropic token changed during this poll, retrying with it instead of refreshing")
 						a.client.SetToken(creds.AccessToken)
 						a.lastToken = creds.AccessToken
+						a.externalTokenAt = time.Now()
 						resp, err = a.client.FetchQuotas(ctx)
 						if err != nil {
 							if ctx.Err() != nil {
@@ -1179,7 +1292,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 						a.logger.Debug("Claude Code running, skipping 429 bypass refresh")
 						return
 					}
-					newTokens, refreshErr := api.RefreshAnthropicToken(ctx, a.refreshTokenFor(creds))
+					newTokens, refreshErr := a.refreshOAuth(ctx, a.refreshTokenFor(creds))
 					if refreshErr != nil {
 						// Classify the OAuth refresh failure
 						if errors.Is(refreshErr, api.ErrOAuthRateLimited) {
@@ -1378,6 +1491,9 @@ processResponse:
 		a.awaitingToken = false
 		a.switchedFromToken = ""
 	}
+	if a.tokenTooNew() {
+		return
+	}
 	pollSucceeded("anthropic", a.accountKey())
 	// Reaching here means a poll succeeded, whether directly or via one of the
 	// recovery paths that goto here. Clear all auth failure and retry
@@ -1390,7 +1506,7 @@ processResponse:
 	// Convert to snapshot and store
 	now := time.Now().UTC()
 	snapshot := resp.ToSnapshot(now)
-	snapshot.AccountID = a.accountID
+	snapshot.AccountID = a.snapshotAccount()
 
 	if _, err := a.store.InsertAnthropicSnapshot(snapshot); err != nil {
 		a.logger.Error("Failed to insert Anthropic snapshot", "error", err)

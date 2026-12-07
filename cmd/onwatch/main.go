@@ -1451,18 +1451,28 @@ func run() error {
 	}
 
 	// One agent per Anthropic profile account, each with its own client,
-	// tracker and credentials file. A profile copied from a Claude login on
-	// this machine is skipped: refreshing it would sign that login out.
-	if len(anthropicProfiles) > 0 {
-		localTokens := []string{cfg.AnthropicToken}
+	// tracker and credentials file. A profile holding a token of a Claude
+	// login on this machine, or the same tokens as another profile, is
+	// skipped: refreshing it would sign that login out or break the other.
+	// The same check runs again before every refresh, since an overlap can
+	// appear after startup. Local credentials are only read here.
+	localAnthropicTokens := func() []string {
+		toks := []string{cfg.AnthropicToken}
+		if c := api.DetectAnthropicCredentials(logger); c != nil {
+			toks = append(toks, c.AccessToken, c.RefreshToken)
+		}
 		if dirs, err := db.AnthropicConfigDirs(); err == nil {
 			for _, dir := range dirs {
 				if c, err := api.ReadAnthropicConfigDirCredentials(dir); err == nil && c != nil {
-					localTokens = append(localTokens, c.AccessToken)
+					toks = append(toks, c.AccessToken, c.RefreshToken)
 				}
 			}
 		}
-		anthropicProfiles = agent.SkipLocalLoginProfiles(anthropicProfiles, localTokens, logger)
+		return toks
+	}
+	if len(anthropicProfiles) > 0 {
+		anthropicProfiles = agent.SkipLocalLoginProfiles(anthropicProfiles, localAnthropicTokens(), logger)
+		anthropicProfiles = agent.DropDuplicateAnthropicProfiles(anthropicProfiles, logger)
 	}
 	var anthropicProfileAgs []*agent.AnthropicAgent
 	var anthropicProfileTrs []*tracker.AnthropicTracker
@@ -1472,6 +1482,7 @@ func run() error {
 			logger.Error("Failed to set up Anthropic profile account", "account", prof.Name, "error", err)
 			continue
 		}
+		profAg.SetRefreshGuard(agent.AnthropicProfileRefreshGuard(prof, anthropicProfiles, localAnthropicTokens, logger))
 		anthropicProfileAgs = append(anthropicProfileAgs, profAg)
 		anthropicProfileTrs = append(anthropicProfileTrs, profTr)
 		logger.Info("Anthropic profile account configured", "account", prof.Name, "account_id", profAg.AccountID())

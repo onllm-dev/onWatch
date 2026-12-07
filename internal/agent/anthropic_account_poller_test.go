@@ -297,3 +297,101 @@ func TestAnthropicAccountPollerHasNoTokenWritePath(t *testing.T) {
 		}
 	}
 }
+
+// A /login to another account inside a profile dir can rewrite its identity
+// before its token. Until the token changes too, a response is the previous
+// account's and is not stored under the new one.
+func TestAnthropicAccountPollerWaitsForTheNewTokenAfterASwitch(t *testing.T) {
+	f := newPollerFixture(t)
+	ctx := context.Background()
+	f.poller.pollDue(ctx) // the Max login, as before
+
+	switchedAt := time.Now().Add(time.Minute)
+	writeClaudeJSON(t, f.maxPath, "uuid-team", "Ann", "default_claude_team")
+	if err := os.Chtimes(f.maxPath, switchedAt, switchedAt); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.poller.pollDue(ctx) // identity says Team, the token is still Max's
+	teamID, _, err := f.router.ResolveDir(f.maxDir)
+	if err != nil || teamID == f.maxID {
+		t.Fatalf("team account = %d, %v", teamID, err)
+	}
+	if got := f.latest(t, teamID); len(got) != 0 {
+		t.Fatalf("Team account got %v, polled with the Max login's token", got)
+	}
+
+	f.fake.mu.Lock()
+	f.fake.tokens[f.maxDir] = &api.AnthropicCredentials{AccessToken: "team-token", ExpiresAt: time.Now().Add(6 * time.Hour)}
+	f.fake.mu.Unlock()
+	f.now = f.now.Add(time.Hour)
+	f.poller.pollDue(ctx) // the new token is new: it must stand a moment first
+	if got := f.latest(t, teamID); len(got) != 0 {
+		t.Fatalf("Team account got %v the moment its token appeared", got)
+	}
+	f.now = f.now.Add(anthropicLoginSwitchGrace + time.Second)
+	f.poller.pollDue(ctx)
+	if got := f.latest(t, teamID); got["five_hour"] != 40 {
+		t.Fatalf("Team account = %v, want its data once its token is in place", got)
+	}
+}
+
+// A /login can write the new token before the identity file. A new token is
+// used only after it has stood a moment with the login unchanged, so the
+// next account's usage never lands under the previous one.
+func TestAnthropicAccountPollerHoldsANewTokenUntilTheLoginSettles(t *testing.T) {
+	f := newPollerFixture(t)
+	ctx := context.Background()
+	f.poller.pollDue(ctx)
+	before := f.fake.callCount()
+
+	// Token first: B's token, identity still Max.
+	f.fake.mu.Lock()
+	f.fake.tokens[f.maxDir] = &api.AnthropicCredentials{AccessToken: "b-token", ExpiresAt: time.Now().Add(6 * time.Hour)}
+	f.fake.mu.Unlock()
+	f.now = f.now.Add(time.Hour)
+	f.poller.pollDue(ctx)
+	if f.fake.callCount() != before {
+		t.Fatal("polled with a token that appeared under an unchanged login without waiting")
+	}
+
+	// The identity follows within the grace: B gets its own account.
+	switchedAt := time.Now().Add(time.Minute)
+	writeClaudeJSON(t, f.maxPath, "uuid-b", "Bea", "default_claude_ai")
+	if err := os.Chtimes(f.maxPath, switchedAt, switchedAt); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(anthropicLoginSwitchGrace + time.Second)
+	f.poller.pollDue(ctx)
+	f.now = f.now.Add(anthropicLoginSwitchGrace + time.Second)
+	f.poller.pollDue(ctx)
+	bID, _, _ := f.router.ResolveDir(f.maxDir)
+	if got := f.latest(t, bID); got["five_hour"] != 40 || bID == f.maxID {
+		t.Fatalf("B account %d = %v, want its own data", bID, got)
+	}
+	calls := f.fake.calls
+	for _, tok := range calls[before:] {
+		if tok != "b-token" {
+			t.Fatalf("calls after the switch = %v", calls[before:])
+		}
+	}
+}
+
+// A plain token refresh by Claude Code (same login) is stored once the new
+// token has stood for the grace period.
+func TestAnthropicAccountPollerAcceptsARefreshedTokenAfterTheGrace(t *testing.T) {
+	f := newPollerFixture(t)
+	ctx := context.Background()
+	f.poller.pollDue(ctx)
+	f.fake.mu.Lock()
+	f.fake.tokens[f.maxDir] = &api.AnthropicCredentials{AccessToken: "max-token-2", ExpiresAt: time.Now().Add(6 * time.Hour)}
+	f.fake.mu.Unlock()
+	f.now = f.now.Add(time.Hour)
+	f.poller.pollDue(ctx)
+	n := f.fake.callCount()
+	f.now = f.now.Add(anthropicLoginSwitchGrace + time.Second)
+	f.poller.pollDue(ctx)
+	if f.fake.callCount() != n+1 || f.fake.calls[n] != "max-token-2" {
+		t.Fatalf("calls = %v, want the refreshed token used after the grace", f.fake.calls)
+	}
+}

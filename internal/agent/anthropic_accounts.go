@@ -343,7 +343,10 @@ func (r *AnthropicAccountRouter) ResolveSample(origin statuslineOrigin, writtenA
 		return r.store.AnthropicDefaultAccountID(), true, nil // no home dir: there is only one login
 	}
 
-	def, defKnown := r.syncDefaultLocked()
+	def, defKnown, err := r.syncDefaultLocked()
+	if err != nil {
+		return 0, false, errUnattributable
+	}
 	defaultID := r.store.AnthropicDefaultAccountID()
 	known := r.knownDirsLocked()
 	dir, bySession := r.sessionDirLocked(origin.SessionID, known)
@@ -486,20 +489,27 @@ func (r *AnthropicAccountRouter) sharesDefaultProjectsLocked(known []string) boo
 // another account that account becomes the System default (see
 // store.EnsureAnthropicAccount), so the default agent's next sample is stored
 // under it rather than merged into the previous account's history.
-func (r *AnthropicAccountRouter) SyncDefault() {
+//
+// It returns an error when the switch could not be recorded: until it is,
+// the System default still names the previous account, so nothing from
+// ~/.claude may be stored.
+func (r *AnthropicAccountRouter) SyncDefault() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.defaultDir != "" {
-		r.syncDefaultLocked()
+	if r.defaultDir == "" {
+		return nil
 	}
+	_, _, err := r.syncDefaultLocked()
+	return err
 }
 
 // syncDefaultLocked reads the ~/.claude identity and records it as the System
-// default login when it changed.
-func (r *AnthropicAccountRouter) syncDefaultLocked() (claudeIdentity, bool) {
+// default login when it changed. A non-nil error means a changed login could
+// not be recorded.
+func (r *AnthropicAccountRouter) syncDefaultLocked() (claudeIdentity, bool, error) {
 	def, defKnown := r.identity(r.defaultDir)
 	if !defKnown || def == r.defaultSynced || !def.isLogin() {
-		return def, defKnown
+		return def, defKnown, nil
 	}
 	if !r.followDefault {
 		// The System default is an explicit token's account. It takes the
@@ -508,18 +518,18 @@ func (r *AnthropicAccountRouter) syncDefaultLocked() (claudeIdentity, bool) {
 		if ext, err := r.store.AnthropicAccountExternalID(r.store.AnthropicDefaultAccountID()); err == nil && (ext == "" || ext == def.ExternalID) {
 			if _, err := r.store.EnsureAnthropicAccount(def.ExternalID, def.Label, true); err != nil {
 				r.logger.Warn("Failed to record the default Claude login", "error", err)
-				return def, defKnown
+				return def, defKnown, err
 			}
 		}
 		r.defaultSynced = def
-		return def, defKnown
+		return def, defKnown, nil
 	}
 	before := r.store.AnthropicDefaultAccountID()
 	id, err := r.store.EnsureAnthropicAccount(def.ExternalID, def.Label, true)
 	if err != nil {
-		// Attribution falls back to the current default; retried next sample.
+		// Retried on the next sample; until then nothing is attributed.
 		r.logger.Warn("Failed to record the default Claude login", "error", err)
-		return def, defKnown
+		return def, defKnown, err
 	}
 	r.defaultSynced = def
 	if id != before {
@@ -531,7 +541,7 @@ func (r *AnthropicAccountRouter) syncDefaultLocked() (claudeIdentity, bool) {
 		delete(r.lastMtime, before)
 		r.logger.Info("Claude login in ~/.claude changed; tracking it as its own account", "account", id, "previous", before)
 	}
-	return def, defKnown
+	return def, defKnown, nil
 }
 
 // ResolveDir returns the account signed in to a config dir right now, as
@@ -556,15 +566,17 @@ func (r *AnthropicAccountRouter) resolveDirLocked(dir string, def claudeIdentity
 	if !ok {
 		return 0, false, errUnattributable
 	}
-	// The System default's account: the one signed in to ~/.claude when it is
-	// followed, else the one its row recorded (an explicit token's account
-	// keeps the identity first seen in ~/.claude).
-	defExt := def.ExternalID
-	if !r.followDefault || !defKnown {
-		var err error
-		if defExt, err = r.store.AnthropicAccountExternalID(defaultID); err != nil {
-			return 0, false, err
-		}
+	// The System default's account is the one its row records, not the one
+	// signed in to ~/.claude right now: until a /login there is recorded
+	// (by the default agent), the default is still the previous account.
+	defExt, err := r.store.AnthropicAccountExternalID(defaultID)
+	if err != nil {
+		return 0, false, err
+	}
+	if defExt == "" && r.followDefault && defKnown && def.isLogin() {
+		// Nothing recorded yet (a new database): the default takes the
+		// login signed in to ~/.claude on its first poll.
+		defExt = def.ExternalID
 	}
 	if id.isLogin() && id.ExternalID == defExt {
 		// A config dir signed in to the System default's login.

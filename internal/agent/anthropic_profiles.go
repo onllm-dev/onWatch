@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -95,11 +96,39 @@ func anthropicSeedFingerprint(access, refresh string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// readAnthropicProfileRaw returns the decoded top-level object.
+// anthropicProfileMaxBytes caps a profile read; real files are under 1 KB.
+const anthropicProfileMaxBytes = 64 << 10
+
+// errProfileNotPlainFile marks a profile path that is a symlink or not a
+// regular file. It is never read: a symlink could point at a Claude login's
+// own credentials and hand its one-time refresh token to a profile agent.
+var errProfileNotPlainFile = errors.New("anthropic profile is not a regular file")
+
+// readAnthropicProfileRaw returns the decoded top-level object. The path must
+// be a regular file, checked on every read (not only when the profile was
+// found) and again on the opened file.
 func readAnthropicProfileRaw(path string) (map[string]json.RawMessage, error) {
-	data, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errProfileNotPlainFile
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil, errProfileNotPlainFile
+	}
+	data, err := io.ReadAll(io.LimitReader(f, anthropicProfileMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > anthropicProfileMaxBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), anthropicProfileMaxBytes)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -215,6 +244,18 @@ func SeedAnthropicProfilesFromEnv(dir string, environ []string, logger *slog.Log
 		}
 	}
 
+	// Only a seed touches the dir: without ANTHROPIC_TOKEN_<NAME> nothing is
+	// created.
+	seeding := false
+	for key := range env {
+		if strings.HasPrefix(key, anthropicTokenEnvPrefix) {
+			seeding = true
+			break
+		}
+	}
+	if !seeding || !anthropicProfilesDirUsable(dir, logger) {
+		return nil
+	}
 	var names []string
 	for key, value := range env {
 		if !strings.HasPrefix(key, anthropicTokenEnvPrefix) {
@@ -265,6 +306,30 @@ func SeedAnthropicProfilesFromEnv(dir string, environ []string, logger *slog.Log
 	return names
 }
 
+// anthropicProfilesDirUsable makes sure dir is a real, private directory
+// before any profile is seeded into it: never a symlink (its target would
+// receive the tokens), never readable by other users. A missing dir is
+// created private.
+func anthropicProfilesDirUsable(dir string, logger *slog.Logger) bool {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			logger.Warn("Could not create the Anthropic profiles dir", "dir", dir, "error", err)
+			return false
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil || !info.IsDir() {
+		logger.Warn("Not using an Anthropic profiles dir that is a symlink or not a directory", "dir", dir)
+		return false
+	}
+	if !makePrivate(dir, 0o700, logger) {
+		logger.Warn("Not using an Anthropic profiles dir that other users can read", "dir", dir)
+		return false
+	}
+	return true
+}
+
 // LoadAnthropicProfiles lists the profile credential files in dir, sorted by
 // name and capped at MaxAnthropicAccounts.
 //
@@ -276,11 +341,20 @@ func LoadAnthropicProfiles(dir string, logger *slog.Logger) []AnthropicAccountPr
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		if err == nil {
+			logger.Warn("Ignoring Anthropic profiles dir that is a symlink or not a directory", "dir", dir)
+		}
+		return nil
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
-	makePrivate(dir, 0o700, logger)
+	if !makePrivate(dir, 0o700, logger) {
+		logger.Warn("Ignoring Anthropic profiles dir that other users can read", "dir", dir)
+		return nil
+	}
 	var profiles []AnthropicAccountProfile
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
@@ -314,10 +388,10 @@ func LoadAnthropicProfiles(dir string, logger *slog.Logger) []AnthropicAccountPr
 	return profiles
 }
 
-// SkipLocalLoginProfiles drops profiles that hold the current access token of
-// a Claude login on this machine (localTokens). Such a profile is a copy of a
-// login onWatch already tracks, and refreshing it would spend that login's
-// one-time refresh token and sign Claude Code out.
+// SkipLocalLoginProfiles drops profiles that hold a current access or
+// refresh token of a Claude login on this machine (localTokens). Such a
+// profile is a copy of a login onWatch already tracks, and refreshing it
+// would spend that login's one-time refresh token and sign Claude Code out.
 func SkipLocalLoginProfiles(profiles []AnthropicAccountProfile, localTokens []string, logger *slog.Logger) []AnthropicAccountProfile {
 	if logger == nil {
 		logger = slog.Default()
@@ -330,13 +404,102 @@ func SkipLocalLoginProfiles(profiles []AnthropicAccountProfile, localTokens []st
 	}
 	out := profiles[:0:0]
 	for _, prof := range profiles {
-		if creds := ReadAnthropicProfileCredentials(prof.Path); creds != nil && local[creds.AccessToken] {
+		if creds := ReadAnthropicProfileCredentials(prof.Path); creds != nil && (local[creds.AccessToken] || local[creds.RefreshToken]) {
 			logger.Warn("Ignoring Anthropic profile that holds the token of a Claude login on this machine; that login is tracked already", "account", prof.Name)
 			continue
 		}
 		out = append(out, prof)
 	}
 	return out
+}
+
+// DropDuplicateAnthropicProfiles keeps one profile per set of tokens: two
+// profiles holding the same refresh (or access) token would each spend the
+// same one-time refresh token. The first by name is kept.
+func DropDuplicateAnthropicProfiles(profiles []AnthropicAccountProfile, logger *slog.Logger) []AnthropicAccountProfile {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	seen := map[string]string{}
+	out := profiles[:0:0]
+	for _, prof := range profiles {
+		creds := ReadAnthropicProfileCredentials(prof.Path)
+		if creds == nil {
+			continue
+		}
+		dup := ""
+		for _, tok := range []string{creds.AccessToken, creds.RefreshToken} {
+			if tok != "" && seen[tok] != "" {
+				dup = seen[tok]
+			}
+		}
+		if dup != "" {
+			logger.Warn("Ignoring Anthropic profile that holds the same tokens as another profile", "account", prof.Name, "same_as", dup)
+			continue
+		}
+		for _, tok := range []string{creds.AccessToken, creds.RefreshToken} {
+			if tok != "" {
+				seen[tok] = prof.Name
+			}
+		}
+		out = append(out, prof)
+	}
+	return out
+}
+
+// AnthropicProfileRefreshGuard returns a check run before every OAuth refresh
+// of a profile account, with the refresh token about to be spent ("" checks
+// the one in the profile file). It refuses while that token, or the profile's
+// access token, is also held by a Claude login on this machine (localTokens
+// returns their current access and refresh tokens) or by another profile:
+// spending it would sign that login out, or break the other profile. It also
+// refuses when the profile cannot be read, since ownership cannot be checked
+// then. Startup checks cannot catch an overlap that appears later, so it runs
+// each time.
+func AnthropicProfileRefreshGuard(prof AnthropicAccountProfile, all []AnthropicAccountProfile, localTokens func() []string, logger *slog.Logger) func(refreshToken string) bool {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return func(refreshToken string) bool {
+		creds := ReadAnthropicProfileCredentials(prof.Path)
+		if creds == nil {
+			logger.Warn("Not refreshing an Anthropic profile that cannot be read", "account", prof.Name)
+			return false
+		}
+		if refreshToken == "" {
+			refreshToken = creds.RefreshToken
+		}
+		ours := map[string]bool{}
+		for _, tok := range []string{refreshToken, creds.AccessToken} {
+			if tok != "" {
+				ours[tok] = true
+			}
+		}
+		if localTokens != nil {
+			for _, tok := range localTokens() {
+				if tok != "" && ours[tok] {
+					logger.Warn("Not refreshing an Anthropic profile whose tokens a Claude login on this machine also holds", "account", prof.Name)
+					return false
+				}
+			}
+		}
+		for _, other := range all {
+			if other.Path == prof.Path {
+				continue
+			}
+			oc := ReadAnthropicProfileCredentials(other.Path)
+			if oc == nil {
+				continue
+			}
+			for _, tok := range []string{oc.AccessToken, oc.RefreshToken} {
+				if tok != "" && ours[tok] {
+					logger.Warn("Not refreshing an Anthropic profile whose tokens another profile also holds", "account", prof.Name, "other", other.Name)
+					return false
+				}
+			}
+		}
+		return true
+	}
 }
 
 // makePrivate sets path to mode when group or other users have any access,

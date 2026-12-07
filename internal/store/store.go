@@ -2952,9 +2952,11 @@ func (s *Store) migrateAnthropicAccounts() error {
 			return fmt.Errorf("failed to add account_id to %s: %w", table, err)
 		}
 		// Rows from before this column, and rows an older build writes after
-		// a downgrade, have account_id 0. Older builds track only the System
-		// default login, so they are its rows. This build never writes 0.
-		if _, err := tx.Exec(`UPDATE `+table+` SET account_id = ? WHERE account_id = 0`, defaultID); err != nil {
+		// a downgrade, have account_id 0. Older builds track only the login
+		// signed in to ~/.claude, which is the saved System default (after a
+		// /login switch not necessarily the row named "default"). This build
+		// never writes 0.
+		if _, err := tx.Exec(`UPDATE `+table+` SET account_id = ? WHERE account_id = 0`, s.anthropicDefaultAccountID.Load()); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("failed to backfill %s account_id: %w", table, err)
 		}
