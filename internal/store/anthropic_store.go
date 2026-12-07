@@ -891,3 +891,73 @@ func (s *Store) QueryAllAnthropicQuotaNamesForAccount(accountID int64) ([]string
 
 	return names, rows.Err()
 }
+
+// QueryAnthropicIdleQuotasForAccount returns the quotas of an account that
+// have been tracked for at least idleFor and stayed at 0% all that time:
+// every reset cycle overlapping the period peaked at 0, and the earliest of
+// them started before the period. It reads the small cycles table only.
+func (s *Store) QueryAnthropicIdleQuotasForAccount(accountID int64, idleFor time.Duration) (map[string]bool, error) {
+	return s.queryAnthropicIdleQuotasAt(accountID, time.Now().UTC(), idleFor)
+}
+
+func (s *Store) queryAnthropicIdleQuotasAt(accountID int64, now time.Time, idleFor time.Duration) (map[string]bool, error) {
+	cutoff := now.UTC().Add(-idleFor)
+	// Stored times are RFC3339Nano text, whose order is not chronological
+	// within a second, so SQL only narrows with a day of margin and the
+	// boundary is compared as time below.
+	rows, err := s.db.Query(
+		`SELECT quota_name, cycle_start, COALESCE(cycle_end, ''), peak_utilization
+		FROM anthropic_reset_cycles
+		WHERE account_id = ? AND (cycle_end IS NULL OR cycle_end >= ?)`,
+		s.anthropicAccount(accountID), cutoff.Add(-24*time.Hour).Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query idle anthropic quotas: %w", err)
+	}
+	defer rows.Close()
+	type span struct {
+		first time.Time
+		peak  float64
+		bad   bool
+	}
+	spans := map[string]*span{}
+	for rows.Next() {
+		var name, startStr, endStr string
+		var peak float64
+		if err := rows.Scan(&name, &startStr, &endStr, &peak); err != nil {
+			return nil, fmt.Errorf("failed to scan idle anthropic quota: %w", err)
+		}
+		start, err := time.Parse(time.RFC3339Nano, startStr)
+		if err != nil {
+			spans[name] = &span{bad: true}
+			continue
+		}
+		if endStr != "" {
+			end, err := time.Parse(time.RFC3339Nano, endStr)
+			if err != nil || end.Before(cutoff) {
+				continue // ended before the period
+			}
+		}
+		sp := spans[name]
+		if sp == nil {
+			sp = &span{first: start}
+			spans[name] = sp
+		}
+		if start.Before(sp.first) {
+			sp.first = start
+		}
+		if peak > sp.peak {
+			sp.peak = peak
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	idle := map[string]bool{}
+	for name, sp := range spans {
+		if !sp.bad && sp.peak <= 0 && !sp.first.After(cutoff) {
+			idle[name] = true
+		}
+	}
+	return idle, nil
+}

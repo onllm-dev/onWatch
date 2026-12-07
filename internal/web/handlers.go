@@ -6940,7 +6940,11 @@ func (h *Handler) buildAnthropicCurrentForAccountOK(account int64) (response map
 	// always did, not null.
 	quotas := make([]map[string]interface{}, 0, len(latestPerQuota))
 	tr := h.anthropicTrackerFor(account)
+	idle := h.anthropicIdleQuotas(account)
 	for _, q := range latestPerQuota {
+		if idle[q.Name] {
+			continue
+		}
 		age := now.Sub(q.CapturedAt)
 		qMap := map[string]interface{}{
 			"name":          q.Name,
@@ -7110,7 +7114,8 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	start := now.Add(-duration)
-	snapshots, err := h.store.QueryAnthropicRangeSampledForAccount(h.anthropicRequestAccount(r), start, now)
+	account := h.anthropicRequestAccount(r)
+	snapshots, err := h.store.QueryAnthropicRangeSampledForAccount(account, start, now)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic history", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query history")
@@ -7121,11 +7126,15 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 	// Track last known value for each quota so statusline snapshots (which only
 	// have five_hour + seven_day) don't chart supplementary quotas as 0.
 	lastKnown := make(map[string]float64)
+	// A per-model quota at 0% for weeks is not charted (see anthropicIdleQuotas).
+	idle := h.anthropicIdleQuotas(account)
 	response := make([]map[string]interface{}, 0, min(len(snapshots), maxChartPoints))
 	for i, snap := range snapshots {
 		// Update lastKnown for all quotas in this snapshot
 		for _, q := range snap.Quotas {
-			lastKnown[q.Name] = q.Utilization
+			if !idle[q.Name] {
+				lastKnown[q.Name] = q.Utilization
+			}
 		}
 		if step > 1 && i != 0 && i != last && i%step != 0 {
 			continue
@@ -7134,7 +7143,9 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 			"capturedAt": snap.CapturedAt.Format(time.RFC3339),
 		}
 		for _, q := range snap.Quotas {
-			entry[q.Name] = q.Utilization
+			if !idle[q.Name] {
+				entry[q.Name] = q.Utilization
+			}
 		}
 		// For quotas not in this snapshot, carry forward last known value.
 		// This prevents statusline-only snapshots from charting Sonnet/extra as 0.
@@ -7325,228 +7336,78 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 		}
 	}
 
-	// Fetch completed cycles per quota and group into real billing periods
-	quotaCycles := map[string][]*store.AnthropicResetCycle{}
+	// Completed periods of the 5-hour and weekly limits, for the tiles.
 	quotaBillingCount := map[string]int{}
 	quotaBillingAvg := map[string]float64{}
-	quotaBillingPeak := map[string]float64{}
-	for _, name := range quotaNames {
+	for _, name := range []string{"five_hour", "seven_day"} {
 		cycles, err := h.store.QueryAnthropicCycleHistoryForAccount(account, name, 50)
 		if err == nil && len(cycles) > 0 {
-			quotaCycles[name] = cycles
 			quotaBillingCount[name] = anthropicBillingPeriodCount(cycles)
 			quotaBillingAvg[name] = anthropicBillingPeriodAvg(cycles)
-			quotaBillingPeak[name] = anthropicBillingPeriodPeak(cycles)
 		}
 	}
 
-	// ═══ Stats Cards ═══
-	// Show avg window utilization per quota (current % already shown in KPI cards)
+	idle := h.anthropicIdleQuotas(account)
+	byName := map[string]api.AnthropicQuota{}
 	for _, q := range latest.Quotas {
-		if avg, ok := quotaBillingAvg[q.Name]; ok && quotaBillingCount[q.Name] > 0 {
-			count := quotaBillingCount[q.Name]
-			periodWord := "window"
+		if !idle[q.Name] {
+			byName[q.Name] = q
+		}
+	}
+
+	// ═══ Tiles: what a typical window and week look like ═══
+	for _, tile := range []struct{ name, typical, now, unit string }{
+		{"five_hour", "Typical 5-hour window", "5-hour window now", "window"},
+		{"seven_day", "Typical week", "This week so far", "week"},
+	} {
+		q, ok := byName[tile.name]
+		if !ok {
+			continue
+		}
+		if count := quotaBillingCount[tile.name]; count > 0 {
+			unit := tile.unit
 			if count > 1 {
-				periodWord = "windows"
+				unit += "s"
 			}
 			resp.Stats = append(resp.Stats, insightStat{
-				Value:    fmt.Sprintf("%.0f%%", avg),
-				Label:    fmt.Sprintf("Avg %s", api.AnthropicDisplayName(q.Name)),
-				Sublabel: fmt.Sprintf("across %d %s", count, periodWord),
+				Value:    fmt.Sprintf("%.0f%%", quotaBillingAvg[tile.name]),
+				Label:    tile.typical,
+				Sublabel: fmt.Sprintf("avg of %d %s", count, unit),
 			})
 		} else {
-			// No completed cycles yet - show current with "Now" label
-			resp.Stats = append(resp.Stats, insightStat{
-				Value: fmt.Sprintf("%.0f%%", q.Utilization),
-				Label: fmt.Sprintf("%s (now)", api.AnthropicDisplayName(q.Name)),
-			})
+			resp.Stats = append(resp.Stats, insightStat{Value: fmt.Sprintf("%.0f%%", q.Utilization), Label: tile.now})
 		}
 	}
 
-	// ═══ Deep Insights ═══
-
-	// Collect rates for cross-quota analysis
-	quotaRates := map[string]anthropicQuotaRate{}
-
-	// 1. Burn Rate & Forecast per quota (replaces redundant current_* cards)
-	for _, q := range latest.Quotas {
-		key := fmt.Sprintf("forecast_%s", q.Name)
-		if hidden[key] {
-			continue
+	// ═══ Cards, always in this order ═══
+	// 1-2. Where the 5-hour window and the week are heading.
+	for _, name := range []string{"five_hour", "seven_day"} {
+		if q, ok := byName[name]; ok && !hidden["forecast_"+name] {
+			resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q, summaries[name]))
 		}
-		s := summaries[q.Name]
-		rate := h.computeAnthropicRateForAccount(account, q.Name, q.Utilization, s)
-		quotaRates[q.Name] = rate
-
-		var item insightItem
-		item.Key = key
-		item.Title = api.AnthropicDisplayName(q.Name)
-
-		// Build reset time string (reused across scenarios)
-		resetStr := ""
-		if s != nil && s.ResetsAt != nil {
-			resetStr = formatDuration(s.TimeUntilReset)
-		}
-
-		if !rate.HasRate {
-			// Insufficient data - show analyzing state with preview
-			item.Type = "factual"
-			item.Severity = "info"
-			item.Metric = "Analyzing..."
-			item.Sublabel = "burn rate & forecast"
-			item.Desc = fmt.Sprintf("Collecting usage patterns to calculate burn rate and exhaustion forecasts. Currently at %.0f%%. This typically requires ~10 minutes of data.", q.Utilization)
-		} else if rate.Rate < 0.01 {
-			// Idle - truly zero consumption
-			item.Type = "factual"
-			item.Severity = "info"
-			item.Metric = "Idle"
-			if resetStr != "" {
-				item.Sublabel = fmt.Sprintf("resets in %s", resetStr)
-			}
-			item.Desc = fmt.Sprintf("No consumption detected recently. Currently at %.0f%%.", q.Utilization)
-			warnIdleNearLimit(&item, q.Utilization)
-			if item.Sublabel == "" {
-				item.Sublabel = "no activity"
-			}
-		} else if rate.ExhaustsFirst {
-			// Exhausts before reset - danger
-			item.Type = "recommendation"
-			item.Severity = "negative"
-			item.Metric = fmt.Sprintf("%.1f%%/hr", rate.Rate)
-			exhaustStr := formatDuration(rate.TimeToExhaust)
-			item.Sublabel = fmt.Sprintf("exhausts in %s", exhaustStr)
-			desc := fmt.Sprintf("At this rate, quota exhausts in %s.", exhaustStr)
-			if resetStr != "" {
-				desc += fmt.Sprintf(" Resets in %s. May hit limit before reset.", resetStr)
-			}
-			item.Desc = desc
-		} else if rate.ProjectedPct > 80 {
-			// High projected usage at reset - warning
-			item.Type = "recommendation"
-			item.Severity = "warning"
-			item.Metric = fmt.Sprintf("%.1f%%/hr", rate.Rate)
-			if resetStr != "" {
-				item.Sublabel = fmt.Sprintf("~%.0f%% at reset in %s", rate.ProjectedPct, resetStr)
-			} else {
-				item.Sublabel = fmt.Sprintf("projected ~%.0f%%", rate.ProjectedPct)
-			}
-			item.Desc = fmt.Sprintf("Consuming at %.1f%%/hr. Projected ~%.0f%% at reset.", rate.Rate, rate.ProjectedPct)
-		} else {
-			// Safe - comfortable headroom
-			item.Type = "factual"
-			item.Severity = "positive"
-			item.Metric = fmt.Sprintf("%.1f%%/hr", rate.Rate)
-			if resetStr != "" {
-				item.Sublabel = fmt.Sprintf("resets in %s", resetStr)
-			} else {
-				item.Sublabel = "comfortable headroom"
-			}
-			item.Desc = fmt.Sprintf("Consuming at %.1f%%/hr with comfortable headroom.", rate.Rate)
-		}
-
-		resp.Insights = append(resp.Insights, item)
 	}
-
-	// 2. Variance (per quota, ≥3 real billing periods)
-	for _, name := range quotaNames {
-		count := quotaBillingCount[name]
-		avg := quotaBillingAvg[name]
-		peak := quotaBillingPeak[name]
-		if count < 3 || avg <= 1 {
-			continue
+	// 3. How the 5-hour limit has been used this week.
+	if !hidden["windows_this_week"] {
+		if item, ok := h.anthropicWindowsThisWeek(account, byName); ok {
+			resp.Insights = append(resp.Insights, item)
 		}
-		key := fmt.Sprintf("variance_%s", name)
-		if hidden[key] {
-			continue
-		}
-		diff := ((peak - avg) / avg) * 100
-		var item insightItem
-		switch {
-		case diff > 50:
-			item = insightItem{Key: key, Type: "factual", Severity: "warning",
-				Title: "High Variance", Metric: fmt.Sprintf("+%.0f%%", diff), Sublabel: api.AnthropicDisplayName(name),
-				Desc: fmt.Sprintf("Peak period %.0f%% vs average %.0f%% for %s - usage varies significantly.", peak, avg, api.AnthropicDisplayName(name)),
-			}
-		case diff > 10:
-			item = insightItem{Key: key, Type: "factual", Severity: "info",
-				Title: "Usage Spread", Metric: fmt.Sprintf("+%.0f%%", diff), Sublabel: api.AnthropicDisplayName(name),
-				Desc: fmt.Sprintf("Peak: %.0f%%, average: %.0f%% for %s - moderately consistent.", peak, avg, api.AnthropicDisplayName(name)),
-			}
-		default:
-			item = insightItem{Key: key, Type: "factual", Severity: "positive",
-				Title: "Consistent", Metric: fmt.Sprintf("~%.0f%%", avg), Sublabel: api.AnthropicDisplayName(name),
-				Desc: fmt.Sprintf("Peak (%.0f%%) close to average (%.0f%%) for %s - predictable usage.", peak, avg, api.AnthropicDisplayName(name)),
-			}
-		}
-		resp.Insights = append(resp.Insights, item)
 	}
-
-	// 3. Trend (per quota, ≥4 real billing periods)
-	for _, name := range quotaNames {
-		count := quotaBillingCount[name]
-		if count < 4 {
-			continue
+	// 4. Per-model weekly limits in use.
+	others := make([]api.AnthropicQuota, 0, len(byName))
+	for name, q := range byName {
+		if name != "five_hour" && name != "seven_day" && !hidden["forecast_"+name] {
+			others = append(others, q)
 		}
-		key := fmt.Sprintf("trend_%s", name)
-		if hidden[key] {
-			continue
-		}
-		periods := groupAnthropicBillingPeriods(quotaCycles[name])
-		mid := len(periods) / 2
-		var recentSum, olderSum float64
-		for _, p := range periods[:mid] {
-			recentSum += p.maxPeak
-		}
-		for _, p := range periods[mid:] {
-			olderSum += p.maxPeak
-		}
-		recentAvg := recentSum / float64(mid)
-		olderAvg := olderSum / float64(len(periods)-mid)
-		if olderAvg <= 0 {
-			continue
-		}
-		change := ((recentAvg - olderAvg) / olderAvg) * 100
-		var desc, sev, metric string
-		switch {
-		case change > 15:
-			metric = fmt.Sprintf("+%.0f%%", change)
-			desc = fmt.Sprintf("Recent %s periods avg %.0f%% vs earlier %.0f%% - usage is increasing.", api.AnthropicDisplayName(name), recentAvg, olderAvg)
-			sev = "warning"
-		case change < -15:
-			metric = fmt.Sprintf("%.0f%%", change)
-			desc = fmt.Sprintf("Recent %s periods avg %.0f%% vs earlier %.0f%% - usage is decreasing.", api.AnthropicDisplayName(name), recentAvg, olderAvg)
-			sev = "positive"
-		default:
-			metric = "Stable"
-			desc = fmt.Sprintf("Recent %s periods avg %.0f%% vs earlier %.0f%% - steady usage.", api.AnthropicDisplayName(name), recentAvg, olderAvg)
-			sev = "positive"
-		}
-		resp.Insights = append(resp.Insights, insightItem{
-			Key: key, Type: "trend", Severity: sev,
-			Title: "Trend", Metric: metric, Sublabel: api.AnthropicDisplayName(name),
-			Desc: desc,
-		})
 	}
-
-	// 4. Cross-quota ratio: 5-Hour vs Weekly All-Model
-	if !hidden["ratio_5h_weekly"] {
-		r5h := quotaRates["five_hour"]
-		r7d := quotaRates["seven_day"]
-		if r5h.HasRate && r7d.HasRate && r5h.Rate >= 0.01 && r7d.Rate >= 0.01 {
-			ratio := r5h.Rate / r7d.Rate
-			resp.Insights = append(resp.Insights, insightItem{
-				Key:      "ratio_5h_weekly",
-				Type:     "factual",
-				Severity: "info",
-				Title:    "5-Hour vs Weekly",
-				Metric:   fmt.Sprintf("1:%.0f", ratio),
-				Sublabel: fmt.Sprintf("1%% weekly ~ %.0f%% of 5-hr", ratio),
-				Desc: fmt.Sprintf(
-					"Every 1%% of Weekly All-Model usage costs ~%.0f%% of a single 5-Hour sprint. "+
-						"Based on current rates: 5-Hour at %.1f%%/hr, Weekly at %.1f%%/hr.",
-					ratio, r5h.Rate, r7d.Rate),
-			})
+	sort.Slice(others, func(i, j int) bool {
+		left, right := anthropicQuotaDisplayOrder(others[i].Name), anthropicQuotaDisplayOrder(others[j].Name)
+		if left != right {
+			return left < right
 		}
+		return others[i].Name < others[j].Name
+	})
+	for _, q := range others {
+		resp.Insights = append(resp.Insights, h.anthropicPaceInsight(account, q, summaries[q.Name]))
 	}
 
 	// If no insights at all, add a getting-started message
@@ -7559,6 +7420,228 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 	}
 
 	return resp
+}
+
+// anthropicIdleFor is how long a per-model quota must stay at 0% before it is
+// hidden. It shows again on first use.
+const anthropicIdleFor = 21 * 24 * time.Hour
+
+// anthropicIdleQuotas lists the account's per-model quotas that have been at
+// 0% for anthropicIdleFor. The 5-hour and weekly limits always show.
+func (h *Handler) anthropicIdleQuotas(account int64) map[string]bool {
+	if h.store == nil {
+		return nil
+	}
+	idle, err := h.store.QueryAnthropicIdleQuotasForAccount(account, anthropicIdleFor)
+	if err != nil {
+		h.logger.Warn("failed to query idle Anthropic quotas", "error", err)
+		return nil
+	}
+	delete(idle, "five_hour")
+	delete(idle, "seven_day")
+	return idle
+}
+
+// anthropicWindowLength is how long one window of a quota lasts, 0 if unknown.
+func anthropicWindowLength(name string) time.Duration {
+	switch {
+	case name == "five_hour":
+		return 5 * time.Hour
+	case strings.HasPrefix(name, "seven_day"):
+		return 7 * 24 * time.Hour
+	}
+	return 0
+}
+
+// anthropicInsightTitle names a quota on its insight card.
+func anthropicInsightTitle(name string) string {
+	switch name {
+	case "five_hour":
+		return "5-hour window"
+	case "seven_day":
+		return "Weekly limit"
+	}
+	return api.AnthropicDisplayName(name)
+}
+
+// anthropicPaceInsight answers "will I hit this limit before it resets?".
+// For the 5-hour window the pace is the current one, from the last 30 minutes
+// of readings: a window is used in bursts, and one that has stopped ends
+// where it is. For a weekly limit it is the pace so far, the use divided by
+// the time the week has run. Each falls back to the other. The card gives
+// one outcome: when the limit is reached, or the share used at the reset.
+func (h *Handler) anthropicPaceInsight(account int64, q api.AnthropicQuota, summary *tracker.AnthropicSummary) insightItem {
+	item := insightItem{Key: "forecast_" + q.Name, Type: "factual", Severity: "info", Title: anthropicInsightTitle(q.Name)}
+	util := q.Utilization
+	var resetIn time.Duration
+	if q.ResetsAt != nil {
+		resetIn = time.Until(*q.ResetsAt)
+	}
+	if resetIn > 0 {
+		item.Sublabel = "resets in " + formatDuration(resetIn)
+	}
+
+	if util < 0.5 {
+		item.Metric = "Not in use"
+		item.Desc = "Nothing used in this window yet."
+		return item
+	}
+	if util >= 100 {
+		item.Type = "recommendation"
+		item.Severity = "negative"
+		item.Metric = "Limit reached"
+		item.Desc = "This limit is used up."
+		if resetIn > 0 {
+			item.Desc = fmt.Sprintf("This limit is used up. It resets in %s.", formatDuration(resetIn))
+		}
+		return item
+	}
+
+	perHour, known, current := 0.0, false, false
+	window := anthropicWindowLength(q.Name)
+	timed := window > 0 && resetIn > 0 && resetIn < window
+	soFar := func() {
+		if elapsed := window - resetIn; timed && elapsed >= window/20 {
+			perHour, known = util/elapsed.Hours(), true
+		}
+	}
+	recent := func() {
+		if rate := h.computeAnthropicRateForAccount(account, q.Name, util, summary); rate.HasRate {
+			perHour, known, current = rate.Rate, true, true
+		}
+	}
+	if q.Name == "five_hour" {
+		recent()
+		if !known {
+			soFar()
+		}
+	} else {
+		// Early in the window the pace so far is not meaningful yet, and a
+		// recent burst would be worse: the card shows the use so far.
+		soFar()
+		if !known && !timed {
+			recent()
+		}
+	}
+	if !known || resetIn <= 0 {
+		item.Metric = fmt.Sprintf("%.0f%% used", util)
+		item.Desc = "The pace shows once a little more of this window has passed."
+		if util >= 80 {
+			item.Severity = "warning"
+		}
+		if util >= 95 {
+			item.Severity = "negative"
+		}
+		return item
+	}
+
+	if perHour <= 0 {
+		item.Metric = fmt.Sprintf("~%.0f%% at reset", util)
+		item.Desc = fmt.Sprintf("Nothing used in the last 30 minutes. If that holds, you end this window at %.0f%%.", util)
+		if util >= 80 {
+			item.Severity = "warning"
+		}
+		return item
+	}
+	pace := fmt.Sprintf("%.1f%%/hr", perHour)
+	if resetIn > 24*time.Hour {
+		pace = fmt.Sprintf("%.0f%%/day", perHour*24)
+	}
+	paceWords := "your pace so far"
+	if current {
+		paceWords = "your current pace"
+	}
+	// Compared in hours first: a tiny pace puts the limit centuries away,
+	// past what a time.Duration can hold.
+	if hoursToLimit := (100 - util) / perHour; hoursToLimit < resetIn.Hours() {
+		toLimit := time.Duration(hoursToLimit * float64(time.Hour))
+		item.Type = "recommendation"
+		item.Severity = "negative"
+		item.Metric = "Limit in " + formatDuration(toLimit)
+		item.Desc = fmt.Sprintf("At %s (%s) you reach the limit in %s, %s before it resets.",
+			paceWords, pace, formatDuration(toLimit), formatDuration(resetIn-toLimit))
+		return item
+	}
+	atReset := util + perHour*resetIn.Hours()
+	if atReset > 80 {
+		item.Severity = "warning"
+	}
+	item.Metric = fmt.Sprintf("~%.0f%% at reset", atReset)
+	item.Desc = fmt.Sprintf("At %s (%s) you'll have used about %.0f%% when it resets.", paceWords, pace, atReset)
+	return item
+}
+
+// anthropicWindowsThisWeek counts the 5-hour windows used since the weekly
+// limit last reset, with their average and busiest use. A window is a reset
+// time: cycles whose reset times lie within half a window of each other are
+// one window recorded more than once, in whatever order (the reported reset
+// time can shift by minutes, and history merged from two logins before they
+// were kept apart alternates between two reset times).
+func (h *Handler) anthropicWindowsThisWeek(account int64, quotas map[string]api.AnthropicQuota) (insightItem, bool) {
+	week, ok := quotas["seven_day"]
+	if _, has5h := quotas["five_hour"]; !has5h || !ok || week.ResetsAt == nil {
+		return insightItem{}, false
+	}
+	weekStart := week.ResetsAt.Add(-7 * 24 * time.Hour)
+	cycles, err := h.store.QueryAnthropicCyclesSinceForAccount(account, "five_hour", weekStart)
+	if err != nil {
+		return insightItem{}, false
+	}
+	if active, err := h.store.QueryActiveAnthropicCycleForAccount(account, "five_hour"); err == nil && active != nil && !active.CycleStart.Before(weekStart) {
+		cycles = append(cycles, active)
+	}
+	sort.Slice(cycles, func(i, j int) bool { return cycles[i].CycleStart.Before(cycles[j].CycleStart) })
+
+	type window struct {
+		resetsAt *time.Time
+		peak     float64
+	}
+	var windows []window
+next:
+	for _, c := range cycles {
+		if c.ResetsAt != nil {
+			for i := range windows {
+				w := &windows[i]
+				if w.resetsAt == nil {
+					continue
+				}
+				if gap := c.ResetsAt.Sub(*w.resetsAt); gap < 150*time.Minute && gap > -150*time.Minute {
+					if c.PeakUtilization > w.peak {
+						w.peak = c.PeakUtilization
+					}
+					continue next
+				}
+			}
+		}
+		windows = append(windows, window{resetsAt: c.ResetsAt, peak: c.PeakUtilization})
+	}
+	var used int
+	var sum, busiest float64
+	for _, w := range windows {
+		if w.peak <= 0 {
+			continue
+		}
+		used++
+		sum += w.peak
+		if w.peak > busiest {
+			busiest = w.peak
+		}
+	}
+
+	item := insightItem{Key: "windows_this_week", Type: "factual", Severity: "info", Title: "5-hour windows this week"}
+	since := formatDuration(time.Since(weekStart))
+	if used == 0 {
+		item.Metric = "None yet"
+		item.Sublabel = "this week"
+		item.Desc = fmt.Sprintf("No 5-hour window used since your weekly limit reset %s ago.", since)
+		return item, true
+	}
+	avg := sum / float64(used)
+	item.Metric = fmt.Sprintf("%d used", used)
+	item.Sublabel = fmt.Sprintf("avg %.0f%%, busiest %.0f%%", avg, busiest)
+	item.Desc = fmt.Sprintf("Since your weekly limit reset %s ago you've used %d 5-hour windows, %.0f%% on average; the busiest reached %.0f%%.",
+		since, used, avg, busiest)
+	return item, true
 }
 
 // anthropicQuotaRate holds computed burn rate and forecast for an Anthropic quota.
@@ -7792,17 +7875,6 @@ func anthropicBillingPeriodAvg(cycles []*store.AnthropicResetCycle) float64 {
 		total += p.maxPeak
 	}
 	return total / float64(len(periods))
-}
-
-// anthropicBillingPeriodPeak returns the highest peak utilization across all real billing periods.
-func anthropicBillingPeriodPeak(cycles []*store.AnthropicResetCycle) float64 {
-	var peak float64
-	for _, p := range groupAnthropicBillingPeriods(cycles) {
-		if p.maxPeak > peak {
-			peak = p.maxPeak
-		}
-	}
-	return peak
 }
 
 func compactNum(v float64) string {

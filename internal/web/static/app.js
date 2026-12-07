@@ -5572,6 +5572,13 @@
     // trending-up
     "Getting Started": '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
     // info
+    // Anthropic usage insights
+    "5-hour window": '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+    // clock
+    "Weekly limit": '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+    // calendar
+    "5-hour windows this week": '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
+    // bar-chart
     // Z.ai-specific insight icons
     "Token Budget": '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
     // clock/gauge

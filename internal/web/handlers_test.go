@@ -6148,20 +6148,6 @@ func TestAnthropicBillingPeriodAvg_WithData(t *testing.T) {
 	}
 }
 
-func TestAnthropicBillingPeriodPeak(t *testing.T) {
-	t.Parallel()
-	now := time.Now().UTC()
-	cycles := []*store.AnthropicResetCycle{
-		{CycleStart: now, PeakUtilization: 10.0},
-		{CycleStart: now.Add(-1 * time.Hour), PeakUtilization: 80.0},
-		{CycleStart: now.Add(-2 * time.Hour), PeakUtilization: 60.0},
-	}
-	result := anthropicBillingPeriodPeak(cycles)
-	if result != 80.0 {
-		t.Errorf("expected peak 80.0, got %.1f", result)
-	}
-}
-
 // ═══════════════════════════════════════════════════════════════════
 // ── anthropicCycleToMap tests ──
 // ═══════════════════════════════════════════════════════════════════
@@ -10833,21 +10819,6 @@ func TestAnthropicBillingPeriodAvg(t *testing.T) {
 	avg := anthropicBillingPeriodAvg(cycles)
 	if avg <= 0 {
 		t.Error("expected positive average")
-	}
-}
-
-func TestAnthropicBillingPeriodPeak_Coverage(t *testing.T) {
-	t.Parallel()
-	now := time.Now().UTC()
-
-	cycles := []*store.AnthropicResetCycle{
-		{ID: 1, CycleStart: now.Add(-4 * time.Hour), PeakUtilization: 80},
-		{ID: 2, CycleStart: now.Add(-8 * time.Hour), PeakUtilization: 60},
-	}
-
-	peak := anthropicBillingPeriodPeak(cycles)
-	if peak < 60 {
-		t.Errorf("expected peak >= 60, got %f", peak)
 	}
 }
 

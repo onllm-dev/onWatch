@@ -334,3 +334,83 @@ func TestAnthropicDefaultFollowsTheLoginInClaudeDir(t *testing.T) {
 		t.Fatalf("switching back = %d (err %v), default %d; want A %d", back, err, s.AnthropicDefaultAccountID(), a)
 	}
 }
+
+// A quota is idle when every cycle overlapping the period was at 0% and the
+// earliest of them started before the period: it has been tracked, unused,
+// for at least that long.
+func TestQueryAnthropicIdleQuotas(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	acct := s.AnthropicDefaultAccountID()
+	now := time.Now().UTC()
+	cycle := func(name string, start time.Time, end *time.Time, peak float64) {
+		t.Helper()
+		if _, err := s.CreateAnthropicCycleForAccount(acct, name, start, nil); err != nil {
+			t.Fatal(err)
+		}
+		if end != nil {
+			if err := s.CloseAnthropicCycleForAccount(acct, name, *end, peak, 0); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := s.UpdateAnthropicCycleForAccount(acct, name, peak, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-40 * 24 * time.Hour)
+	mid := now.Add(-25 * 24 * time.Hour)
+	cycle("idle", old, &mid, 0)
+	cycle("idle", mid, nil, 0)
+	usedEnd := now.Add(-30 * 24 * time.Hour)
+	cycle("used_long_ago", old, &usedEnd, 50) // used, but before the period
+	cycle("used_long_ago", usedEnd, nil, 0)
+	cycle("used_lately", old, nil, 4)
+	cycle("new", now.Add(-5*24*time.Hour), nil, 0)
+
+	idle, err := s.QueryAnthropicIdleQuotasForAccount(acct, 21*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !idle["idle"] || !idle["used_long_ago"] || idle["used_lately"] || idle["new"] {
+		t.Fatalf("idle = %v, want idle and used_long_ago only", idle)
+	}
+}
+
+// The period boundary is compared as time, not as text: a used cycle that
+// ended a fraction of a second before the period does not keep the quota
+// visible, and one that ended inside it does.
+func TestQueryAnthropicIdleQuotas_ExactBoundary(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	acct := s.AnthropicDefaultAccountID()
+	now := time.Date(2026, 12, 7, 10, 0, 0, 500_000_000, time.UTC)
+	cutoff := now.Add(-21 * 24 * time.Hour) // ...T10:00:00.5Z
+	add := func(name string, start, end time.Time, peak float64) {
+		t.Helper()
+		if _, err := s.CreateAnthropicCycleForAccount(acct, name, start, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CloseAnthropicCycleForAccount(acct, name, end, peak, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CreateAnthropicCycleForAccount(acct, name, end, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	longAgo := cutoff.Add(-10 * 24 * time.Hour)
+	add("before", longAgo, cutoff.Truncate(time.Second), 50) // ends at ...T10:00:00Z, before the cutoff
+	add("inside", longAgo, cutoff.Add(time.Second), 50)
+
+	idle, err := s.queryAnthropicIdleQuotasAt(acct, now, 21*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !idle["before"] || idle["inside"] {
+		t.Fatalf("idle = %v, want before idle and inside visible", idle)
+	}
+}

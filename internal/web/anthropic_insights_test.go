@@ -1,0 +1,257 @@
+package web
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/onllm-dev/onwatch/v2/internal/api"
+	"github.com/onllm-dev/onwatch/v2/internal/store"
+	"github.com/onllm-dev/onwatch/v2/internal/tracker"
+)
+
+// insightsFixture is a store with one Anthropic snapshot holding the given
+// quotas, and a handler over it.
+func insightsFixture(t *testing.T, quotas ...api.AnthropicQuota) (*Handler, *store.Store) {
+	t.Helper()
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{CapturedAt: time.Now().UTC(), RawJSON: `{}`, Quotas: quotas}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(s, nil, nil, nil, createTestConfigWithAnthropic())
+	h.SetAnthropicTracker(tracker.NewAnthropicTracker(s, nil))
+	return h, s
+}
+
+func quota(name string, util float64, resetsIn time.Duration) api.AnthropicQuota {
+	reset := time.Now().UTC().Add(resetsIn)
+	return api.AnthropicQuota{Name: name, Utilization: util, ResetsAt: &reset}
+}
+
+func insightByKey(t *testing.T, resp insightsResponse, key string) insightItem {
+	t.Helper()
+	for _, it := range resp.Insights {
+		if it.Key == key {
+			return it
+		}
+	}
+	t.Fatalf("no insight %q in %+v", key, resp.Insights)
+	return insightItem{}
+}
+
+// The 5-hour window card answers "will I hit the limit before it resets?".
+// 60% used 2h into the window is 30%/hr: the limit comes in 1h 20m, before
+// the reset in 3h.
+func TestAnthropicInsights_FiveHourWindowRunsOut(t *testing.T) {
+	h, _ := insightsFixture(t, quota("five_hour", 60, 3*time.Hour), quota("seven_day", 10, 6*24*time.Hour))
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_five_hour")
+	if card.Title != "5-hour window" || card.Severity != "negative" {
+		t.Fatalf("card = %+v, want a red 5-hour window card", card)
+	}
+	if !strings.HasPrefix(card.Metric, "Limit in 1h 2") || !strings.HasPrefix(card.Sublabel, "resets in 2h 5") {
+		t.Fatalf("metric %q / sublabel %q, want the limit in ~1h 20m and the reset in ~3h", card.Metric, card.Sublabel)
+	}
+	if !strings.Contains(card.Desc, "%/hr") {
+		t.Fatalf("desc %q should give the pace", card.Desc)
+	}
+}
+
+// The weekly card projects where the week ends at the pace so far: 20% after
+// 2 of 7 days is 10% a day, about 70% at the reset.
+func TestAnthropicInsights_WeeklyLimitProjection(t *testing.T) {
+	h, _ := insightsFixture(t, quota("five_hour", 0, 0), quota("seven_day", 20, 5*24*time.Hour))
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_seven_day")
+	if card.Title != "Weekly limit" || card.Metric != "~70% at reset" || card.Severity != "info" {
+		t.Fatalf("card = %+v, want Weekly limit ~70%% at reset (neutral)", card)
+	}
+	if !strings.HasPrefix(card.Sublabel, "resets in 4d") || !strings.Contains(card.Desc, "%/day") {
+		t.Fatalf("sublabel %q / desc %q", card.Sublabel, card.Desc)
+	}
+
+	// Heading above 80% at the reset is a warning, not yet red: 44% after
+	// half the week is ~88% at the reset.
+	h, _ = insightsFixture(t, quota("seven_day", 44, 84*time.Hour))
+	card = insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_seven_day")
+	if card.Severity != "warning" || card.Metric != "~88% at reset" {
+		t.Fatalf("card = %+v, want a warning at ~88%%", card)
+	}
+}
+
+// "5-hour windows this week" counts the windows since the weekly limit last
+// reset, with their average and busiest use. Mini-cycles from reset-time
+// jitter are one window; a window from before the week does not count.
+func TestAnthropicInsights_FiveHourWindowsThisWeek(t *testing.T) {
+	now := time.Now().UTC()
+	weekStart := now.Add(-2 * 24 * time.Hour)
+	h, s := insightsFixture(t, quota("five_hour", 20, 4*time.Hour), quota("seven_day", 30, 5*24*time.Hour))
+	acct := s.AnthropicDefaultAccountID()
+	window := func(start, reset time.Time, peak float64) {
+		t.Helper()
+		if _, err := s.CreateAnthropicCycleForAccount(acct, "five_hour", start, &reset); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CloseAnthropicCycleForAccount(acct, "five_hour", start.Add(time.Hour), peak, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	window(weekStart.Add(-10*time.Hour), weekStart.Add(-5*time.Hour), 90) // last week
+	window(weekStart.Add(time.Hour), weekStart.Add(6*time.Hour), 40)
+	// The reset time moved by 12 minutes: the same window, recorded twice.
+	window(weekStart.Add(2*time.Hour), weekStart.Add(6*time.Hour+12*time.Minute), 35)
+	window(weekStart.Add(10*time.Hour), weekStart.Add(15*time.Hour), 80)
+	activeReset := now.Add(4 * time.Hour)
+	if _, err := s.CreateAnthropicCycleForAccount(acct, "five_hour", now.Add(-time.Hour), &activeReset); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateAnthropicCycleForAccount(acct, "five_hour", 20, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "windows_this_week")
+	if card.Title != "5-hour windows this week" || card.Metric != "3 used" || card.Sublabel != "avg 47%, busiest 80%" {
+		t.Fatalf("card = %+v, want 3 used, avg 47%%, busiest 80%%", card)
+	}
+}
+
+// The cards come in a fixed order, and the old statistics cards are gone.
+func TestAnthropicInsights_FixedOrderAndNoStatisticsJargon(t *testing.T) {
+	h, _ := insightsFixture(t, quota("seven_day_scoped_fable", 12, 5*24*time.Hour), quota("seven_day", 30, 5*24*time.Hour), quota("five_hour", 20, 4*time.Hour))
+	resp := h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour)
+	var keys []string
+	for _, it := range resp.Insights {
+		keys = append(keys, it.Key)
+		for _, jargon := range []string{"Variance", "Spread", "Consistent", "Trend", "vs Weekly"} {
+			if strings.Contains(it.Title, jargon) {
+				t.Fatalf("insight %q still uses %q", it.Title, jargon)
+			}
+		}
+	}
+	want := []string{"forecast_five_hour", "forecast_seven_day", "windows_this_week", "forecast_seven_day_scoped_fable"}
+	if strings.Join(keys, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", keys, want)
+	}
+}
+
+// A per-model quota that has stayed at 0% for three weeks is not shown at
+// all; one that is used again, or tracked for less long, still is. The
+// 5-hour and weekly limits always show.
+func TestAnthropicIdleQuotasAreHidden(t *testing.T) {
+	now := time.Now().UTC()
+	h, s := insightsFixture(t,
+		quota("five_hour", 0, 0), quota("seven_day", 10, 5*24*time.Hour),
+		quota("seven_day_sonnet", 0, 5*24*time.Hour), quota("seven_day_scoped_fable", 0, 5*24*time.Hour))
+	acct := s.AnthropicDefaultAccountID()
+	start := func(name string, ago time.Duration, peak float64) {
+		t.Helper()
+		if _, err := s.CreateAnthropicCycleForAccount(acct, name, now.Add(-ago), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpdateAnthropicCycleForAccount(acct, name, peak, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("seven_day_sonnet", 30*24*time.Hour, 0)       // idle for a month
+	start("seven_day_scoped_fable", 10*24*time.Hour, 0) // tracked for less than three weeks
+	start("five_hour", 30*24*time.Hour, 0)
+
+	shown := map[string]bool{}
+	resp, _, _ := h.buildAnthropicCurrentForAccountOK(0)
+	for _, q := range resp["quotas"].([]map[string]interface{}) {
+		shown[q["name"].(string)] = true
+	}
+	if shown["seven_day_sonnet"] || !shown["seven_day_scoped_fable"] || !shown["five_hour"] || !shown["seven_day"] {
+		t.Fatalf("shown quotas = %v, want Sonnet hidden and the rest kept", shown)
+	}
+	for _, it := range h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour).Insights {
+		if it.Key == "forecast_seven_day_sonnet" {
+			t.Fatal("an idle quota still has an insight")
+		}
+	}
+	rr := httptest.NewRecorder()
+	h.History(rr, httptest.NewRequest(http.MethodGet, "/api/history?provider=anthropic&range=24h", nil))
+	if body := rr.Body.String(); strings.Contains(body, "seven_day_sonnet") || !strings.Contains(body, "seven_day_scoped_fable") {
+		t.Fatalf("history = %s, want no line for the idle quota", body)
+	}
+
+	// Used again: shown again at once.
+	if err := s.UpdateAnthropicCycleForAccount(acct, "seven_day_sonnet", 3, 3); err != nil {
+		t.Fatal(err)
+	}
+	shown = map[string]bool{}
+	resp, _, _ = h.buildAnthropicCurrentForAccountOK(0)
+	for _, q := range resp["quotas"].([]map[string]interface{}) {
+		shown[q["name"].(string)] = true
+	}
+	if !shown["seven_day_sonnet"] {
+		t.Fatal("a quota used again must show again")
+	}
+}
+
+// History merged from two logins before they were kept apart alternates
+// between two reset times every few minutes. That is two windows, not one per
+// alternation.
+func TestAnthropicInsights_AlternatingResetTimesAreTwoWindows(t *testing.T) {
+	now := time.Now().UTC()
+	weekStart := now.Add(-2 * 24 * time.Hour)
+	h, s := insightsFixture(t, quota("five_hour", 0, 0), quota("seven_day", 30, 5*24*time.Hour))
+	acct := s.AnthropicDefaultAccountID()
+	resetA := weekStart.Add(6 * time.Hour)
+	resetB := weekStart.Add(9*time.Hour + 40*time.Minute)
+	for i := 0; i < 10; i++ {
+		reset := resetA
+		if i%2 == 1 {
+			reset = resetB
+		}
+		start := weekStart.Add(2*time.Hour + time.Duration(i)*time.Minute)
+		if _, err := s.CreateAnthropicCycleForAccount(acct, "five_hour", start, &reset); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CloseAnthropicCycleForAccount(acct, "five_hour", start.Add(time.Minute), 81, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "windows_this_week")
+	if card.Metric != "2 used" {
+		t.Fatalf("card = %+v, want 2 windows", card)
+	}
+}
+
+// A limit already reached says so; a pace so small that the limit is far
+// beyond the reset is never a red "Limit in".
+func TestAnthropicInsights_PaceEdgeCases(t *testing.T) {
+	h, _ := insightsFixture(t, quota("five_hour", 100, 2*time.Hour), quota("seven_day", 30, 5*24*time.Hour))
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_five_hour")
+	if card.Metric != "Limit reached" || card.Severity != "negative" {
+		t.Fatalf("card = %+v, want Limit reached", card)
+	}
+
+	// A rise of a millionth of a percent in the last few minutes: the limit
+	// is far beyond any reset.
+	var st *store.Store
+	h, st = insightsFixture(t, quota("five_hour", 50.000001, 2*time.Hour))
+	reset := time.Now().UTC().Add(2 * time.Hour)
+	if _, err := st.InsertAnthropicSnapshot(&api.AnthropicSnapshot{CapturedAt: time.Now().UTC().Add(-6 * time.Minute), RawJSON: `{}`,
+		Quotas: []api.AnthropicQuota{{Name: "five_hour", Utilization: 50, ResetsAt: &reset}}}); err != nil {
+		t.Fatal(err)
+	}
+	card = insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_five_hour")
+	if card.Severity == "negative" || strings.HasPrefix(card.Metric, "Limit in") {
+		t.Fatalf("card = %+v, want no limit warning for a tiny pace", card)
+	}
+}
+
+// Early in the week the pace so far is not yet meaningful: the card shows
+// the use so far rather than a projection from a short burst.
+func TestAnthropicInsights_EarlyWeekShowsUseSoFar(t *testing.T) {
+	h, _ := insightsFixture(t, quota("seven_day", 10, 7*24*time.Hour-2*time.Hour))
+	card := insightByKey(t, h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour), "forecast_seven_day")
+	if card.Metric != "10% used" || card.Severity != "info" {
+		t.Fatalf("card = %+v, want 10%% used while the week is young", card)
+	}
+}

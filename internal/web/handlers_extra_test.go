@@ -804,9 +804,10 @@ func TestHandler_Insights_Anthropic_WithMultipleQuotas(t *testing.T) {
 	if !ok {
 		t.Fatal("expected stats array")
 	}
-	// One stat per quota when no completed cycles
-	if len(stats) != 3 {
-		t.Errorf("expected 3 stats (one per quota), got %d", len(stats))
+	// Tiles for the 5-hour window and the week only; per-model quotas have
+	// their own cards.
+	if len(stats) != 2 {
+		t.Errorf("expected 2 stats (5-hour and weekly), got %d", len(stats))
 	}
 }
 
@@ -11357,9 +11358,9 @@ func TestHandler_BuildAnthropicInsights_IdleRate(t *testing.T) {
 	}
 }
 
-// A quota that is idle but nearly used up is not neutral news: the row warns
-// and shows how much is used, so it agrees with the Danger card beside it. A
-// quota idle with plenty left stays a quiet "Idle".
+// A weekly limit at 87% three days in is heading for the limit at the week's
+// pace, even if nothing was used in the last hour: the row is red. A 5-hour
+// window with no use in the last 30 minutes ends where it is.
 func TestHandler_BuildAnthropicInsights_IdleNearLimitWarns(t *testing.T) {
 	t.Parallel()
 	s, _ := store.New(":memory:")
@@ -11390,12 +11391,12 @@ func TestHandler_BuildAnthropicInsights_IdleNearLimitWarns(t *testing.T) {
 	if !ok {
 		t.Fatalf("no weekly forecast row in %+v", resp.Insights)
 	}
-	if weekly.Severity != "warning" || weekly.Metric != "87% used" || !strings.Contains(weekly.Sublabel, "idle") {
-		t.Errorf("idle weekly at 87%% = %q %q %q; want a warning showing 87%% used and idle", weekly.Severity, weekly.Metric, weekly.Sublabel)
+	if weekly.Severity != "negative" || !strings.HasPrefix(weekly.Metric, "Limit in ") || !strings.HasPrefix(weekly.Sublabel, "resets in ") {
+		t.Errorf("weekly at 87%% = %q %q %q; want a red Limit in row", weekly.Severity, weekly.Metric, weekly.Sublabel)
 	}
 	five := byKey["forecast_five_hour"]
-	if five.Metric != "Idle" || five.Severity != "info" {
-		t.Errorf("idle five-hour at 25%% = %q %q; want a quiet Idle row", five.Severity, five.Metric)
+	if five.Metric != "~25% at reset" || five.Severity != "info" {
+		t.Errorf("idle five-hour at 25%% = %q %q; want it to end where it is", five.Severity, five.Metric)
 	}
 }
 
