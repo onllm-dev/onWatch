@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -18,5 +20,22 @@ func TestAnthropicProfileAccountsAloneConfigureAnthropic(t *testing.T) {
 	c.SyntheticAPIKey = "syn_x"
 	if !c.HasMultipleProviders() {
 		t.Fatal("HasMultipleProviders() = false with profile accounts and Synthetic")
+	}
+}
+
+// ANTHROPIC_CONFIG_DIRS lists extra Claude config dirs, separated like PATH or
+// by commas, with ~ expanded.
+func TestParseAnthropicConfigDirs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	raw := "~/.claude-work, /opt/claude-b" + string(os.PathListSeparator) + " ," + string(os.PathListSeparator) + "~"
+	got := parseAnthropicConfigDirs(raw)
+	want := []string{filepath.Join(home, ".claude-work"), "/opt/claude-b", home}
+	if !slices.Equal(got, want) {
+		t.Fatalf("dirs = %v, want %v", got, want)
+	}
+	if parseAnthropicConfigDirs("") != nil {
+		t.Fatal("empty value should give no dirs")
 	}
 }

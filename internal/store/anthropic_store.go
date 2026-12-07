@@ -70,7 +70,7 @@ func (s *Store) InsertAnthropicSnapshot(snapshot *api.AnthropicSnapshot) (int64,
 // QueryLatestAnthropic returns the System default account's most recent
 // snapshot with quotas.
 func (s *Store) QueryLatestAnthropic() (*api.AnthropicSnapshot, error) {
-	return s.QueryLatestAnthropicForAccount(s.anthropicDefaultAccountID)
+	return s.QueryLatestAnthropicForAccount(s.anthropicDefaultAccountID.Load())
 }
 
 // QueryLatestAnthropicForAccount returns an account's most recent snapshot.
@@ -127,7 +127,7 @@ func (s *Store) QueryLatestAnthropicForAccount(accountID int64) (*api.AnthropicS
 // QueryAnthropicRange returns the System default account's snapshots within
 // a time range with optional limit.
 func (s *Store) QueryAnthropicRange(start, end time.Time, limit ...int) ([]*api.AnthropicSnapshot, error) {
-	return s.QueryAnthropicRangeForAccount(s.anthropicDefaultAccountID, start, end, limit...)
+	return s.QueryAnthropicRangeForAccount(s.anthropicDefaultAccountID.Load(), start, end, limit...)
 }
 
 // QueryAnthropicRangeForAccount returns an account's snapshots within a time
@@ -169,7 +169,7 @@ func (s *Store) QueryAnthropicRangeForAccount(accountID int64, start, end time.T
 // Chart callers downsample anyway; sampling in SQL avoids loading every poll
 // of a 30-day range into memory.
 func (s *Store) QueryAnthropicRangeSampled(start, end time.Time) ([]*api.AnthropicSnapshot, error) {
-	return s.QueryAnthropicRangeSampledForAccount(s.anthropicDefaultAccountID, start, end)
+	return s.QueryAnthropicRangeSampledForAccount(s.anthropicDefaultAccountID.Load(), start, end)
 }
 
 // QueryAnthropicRangeSampledForAccount is QueryAnthropicRangeSampled for one account.
@@ -249,7 +249,7 @@ func (s *Store) attachAnthropicQuotas(snapshots []*api.AnthropicSnapshot) error 
 // QueryAnthropicRangeStats returns the poll count and the first and last
 // capture times in a range without loading any snapshot rows.
 func (s *Store) QueryAnthropicRangeStats(start, end time.Time) (count int, first, last time.Time, err error) {
-	return s.QueryAnthropicRangeStatsForAccount(s.anthropicDefaultAccountID, start, end)
+	return s.QueryAnthropicRangeStatsForAccount(s.anthropicDefaultAccountID.Load(), start, end)
 }
 
 // QueryAnthropicRangeStatsForAccount is QueryAnthropicRangeStats for one account.
@@ -273,7 +273,7 @@ func (s *Store) QueryAnthropicRangeStatsForAccount(accountID int64, start, end t
 
 // CreateAnthropicCycle creates a new Anthropic reset cycle.
 func (s *Store) CreateAnthropicCycle(quotaName string, cycleStart time.Time, resetsAt *time.Time) (int64, error) {
-	return s.CreateAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName, cycleStart, resetsAt)
+	return s.CreateAnthropicCycleForAccount(s.anthropicDefaultAccountID.Load(), quotaName, cycleStart, resetsAt)
 }
 
 // CreateAnthropicCycleForAccount creates a reset cycle for one account.
@@ -300,7 +300,7 @@ func (s *Store) CreateAnthropicCycleForAccount(accountID int64, quotaName string
 
 // CloseAnthropicCycle closes an Anthropic reset cycle with final stats.
 func (s *Store) CloseAnthropicCycle(quotaName string, cycleEnd time.Time, peak, delta float64) error {
-	return s.CloseAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName, cycleEnd, peak, delta)
+	return s.CloseAnthropicCycleForAccount(s.anthropicDefaultAccountID.Load(), quotaName, cycleEnd, peak, delta)
 }
 
 // CloseAnthropicCycleForAccount closes one account's active cycle.
@@ -318,7 +318,7 @@ func (s *Store) CloseAnthropicCycleForAccount(accountID int64, quotaName string,
 
 // UpdateAnthropicCycle updates the peak and delta for an active Anthropic cycle.
 func (s *Store) UpdateAnthropicCycle(quotaName string, peak, delta float64) error {
-	return s.UpdateAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName, peak, delta)
+	return s.UpdateAnthropicCycleForAccount(s.anthropicDefaultAccountID.Load(), quotaName, peak, delta)
 }
 
 // UpdateAnthropicCycleForAccount updates one account's active cycle.
@@ -336,7 +336,7 @@ func (s *Store) UpdateAnthropicCycleForAccount(accountID int64, quotaName string
 
 // QueryActiveAnthropicCycle returns the active cycle for an Anthropic quota.
 func (s *Store) QueryActiveAnthropicCycle(quotaName string) (*AnthropicResetCycle, error) {
-	return s.QueryActiveAnthropicCycleForAccount(s.anthropicDefaultAccountID, quotaName)
+	return s.QueryActiveAnthropicCycleForAccount(s.anthropicDefaultAccountID.Load(), quotaName)
 }
 
 // QueryActiveAnthropicCycleForAccount returns one account's active cycle.
@@ -376,7 +376,7 @@ func (s *Store) QueryActiveAnthropicCycleForAccount(accountID int64, quotaName s
 
 // QueryAnthropicCycleHistory returns completed cycles for an Anthropic quota with optional limit.
 func (s *Store) QueryAnthropicCycleHistory(quotaName string, limit ...int) ([]*AnthropicResetCycle, error) {
-	return s.QueryAnthropicCycleHistoryForAccount(s.anthropicDefaultAccountID, quotaName, limit...)
+	return s.QueryAnthropicCycleHistoryForAccount(s.anthropicDefaultAccountID.Load(), quotaName, limit...)
 }
 
 // QueryAnthropicCycleHistoryForAccount returns one account's completed cycles.
@@ -423,7 +423,7 @@ func (s *Store) QueryAnthropicCycleHistoryForAccount(accountID int64, quotaName 
 
 // QueryAnthropicCyclesSince returns completed cycles for a quota since a given time.
 func (s *Store) QueryAnthropicCyclesSince(quotaName string, since time.Time) ([]*AnthropicResetCycle, error) {
-	return s.QueryAnthropicCyclesSinceForAccount(s.anthropicDefaultAccountID, quotaName, since)
+	return s.QueryAnthropicCyclesSinceForAccount(s.anthropicDefaultAccountID.Load(), quotaName, since)
 }
 
 // QueryAnthropicCyclesSinceForAccount is QueryAnthropicCyclesSince for one account.
@@ -473,7 +473,7 @@ type UtilizationPoint struct {
 // QueryAnthropicUtilizationSeries returns per-quota utilization points since a given time.
 // This is lighter than QueryAnthropicRange as it avoids loading all quotas per snapshot.
 func (s *Store) QueryAnthropicUtilizationSeries(quotaName string, since time.Time) ([]UtilizationPoint, error) {
-	return s.QueryAnthropicUtilizationSeriesForAccount(s.anthropicDefaultAccountID, quotaName, since)
+	return s.QueryAnthropicUtilizationSeriesForAccount(s.anthropicDefaultAccountID.Load(), quotaName, since)
 }
 
 // QueryAnthropicUtilizationSeriesForAccount is QueryAnthropicUtilizationSeries for one account.
@@ -509,7 +509,7 @@ func (s *Store) QueryAnthropicUtilizationSeriesForAccount(accountID int64, quota
 // with cross-quota snapshot data at the peak moment of each cycle.
 // Includes the currently active cycle (if any) at the top.
 func (s *Store) QueryAnthropicCycleOverview(groupBy string, limit int) ([]CycleOverviewRow, error) {
-	return s.QueryAnthropicCycleOverviewForAccount(s.anthropicDefaultAccountID, groupBy, limit)
+	return s.QueryAnthropicCycleOverviewForAccount(s.anthropicDefaultAccountID.Load(), groupBy, limit)
 }
 
 // QueryAnthropicCycleOverviewForAccount is QueryAnthropicCycleOverview for one account.
@@ -723,7 +723,7 @@ const anthropicLatestPerQuotaSQL = `
 // (captured_at, id) order makes the pick deterministic. See
 // anthropicLatestPerQuotaSQL for the query plan.
 func (s *Store) QueryAnthropicLatestPerQuota() ([]AnthropicLatestQuota, error) {
-	return s.QueryAnthropicLatestPerQuotaForAccount(s.anthropicDefaultAccountID)
+	return s.QueryAnthropicLatestPerQuotaForAccount(s.anthropicDefaultAccountID.Load())
 }
 
 // QueryAnthropicLatestPerQuotaForAccount scopes QueryAnthropicLatestPerQuota
@@ -836,7 +836,7 @@ func (s *Store) dropQuotasTheNewestAPIPollLacks(accountID int64, cutoff string, 
 // The scan walks back from the newest row until it finds a non-statusline one,
 // so callers should cache the result rather than asking on every poll.
 func (s *Store) LastAnthropicAPISnapshot() (time.Time, bool, error) {
-	return s.LastAnthropicAPISnapshotForAccount(s.anthropicDefaultAccountID)
+	return s.LastAnthropicAPISnapshotForAccount(s.anthropicDefaultAccountID.Load())
 }
 
 // LastAnthropicAPISnapshotForAccount is LastAnthropicAPISnapshot for one account.
@@ -862,7 +862,7 @@ func (s *Store) LastAnthropicAPISnapshotForAccount(accountID int64) (time.Time, 
 
 // QueryAllAnthropicQuotaNames returns all distinct quota names from Anthropic reset cycles.
 func (s *Store) QueryAllAnthropicQuotaNames() ([]string, error) {
-	return s.QueryAllAnthropicQuotaNamesForAccount(s.anthropicDefaultAccountID)
+	return s.QueryAllAnthropicQuotaNamesForAccount(s.anthropicDefaultAccountID.Load())
 }
 
 // QueryAllAnthropicQuotaNamesForAccount is QueryAllAnthropicQuotaNames for one account.

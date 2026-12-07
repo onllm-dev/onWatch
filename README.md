@@ -266,7 +266,7 @@ Set `ZAI_API_KEY` in your `.env`. onWatch polls the Z.ai `/monitor/usage/quota/l
 
 onWatch auto-detects your Claude Code credentials from the system keychain (macOS) or keyring/file (Linux). Just install and run -- if Claude Code is installed, Anthropic tracking is offered automatically. You can also set `ANTHROPIC_TOKEN` manually in your `.env`. Anthropic quotas are dynamic (5-Hour, 7-Day, Monthly, etc.) and displayed as utilization percentages. OAuth tokens are automatically refreshed before expiry, and onWatch gracefully handles auth failures with automatic retry when new credentials are detected.
 
-Several Claude logins are tracked separately. Logins on this machine (`~/.claude`, any `CLAUDE_CONFIG_DIR`, profile managers such as orca) are picked up automatically and only read. For an account that is not logged in here, add `ANTHROPIC_TOKEN_<NAME>` (plus optional `ANTHROPIC_REFRESH_TOKEN_<NAME>`) or drop a Claude Code `.credentials.json` into `<data dir>/anthropic-profiles/<name>.json`. See [docs/ANTHROPIC_ACCOUNTS.md](docs/ANTHROPIC_ACCOUNTS.md).
+Several Claude logins are tracked separately. onWatch refreshes the token of the System default login (`~/.claude`) and only reads the others. Profile managers such as orca work as-is, a `/login` switch inside `~/.claude` keeps each account's history apart, and dirs you run with `CLAUDE_CONFIG_DIR` yourself go in `ANTHROPIC_CONFIG_DIRS`. For an account that is not logged in here, add `ANTHROPIC_TOKEN_<NAME>` (plus optional `ANTHROPIC_REFRESH_TOKEN_<NAME>`) or drop a Claude Code `.credentials.json` into `<data dir>/anthropic-profiles/<name>.json`. See [docs/ANTHROPIC_ACCOUNTS.md](docs/ANTHROPIC_ACCOUNTS.md).
 
 ### How do I track my Codex usage?
 
@@ -358,6 +358,7 @@ Additional environment variables:
 | `ANTHROPIC_TOKEN`        | Anthropic OAuth token (auto-detected from Claude Code) |
 | `ANTHROPIC_TOKEN_<NAME>` | Extra Anthropic account `<name>` (see [ANTHROPIC_ACCOUNTS.md](docs/ANTHROPIC_ACCOUNTS.md)) |
 | `ANTHROPIC_REFRESH_TOKEN_<NAME>` | Optional OAuth refresh token for account `<name>` |
+| `ANTHROPIC_CONFIG_DIRS`  | Extra Claude config dirs (`CLAUDE_CONFIG_DIR` logins), comma-separated |
 | `ANTHROPIC_AUTO_START_5H` | `true` to auto-start the Claude five-hour session (Beta, default off) |
 | `ANTHROPIC_STARTER_MODEL` | Model for the auto-start turn (default `haiku`)        |
 | `ANTHROPIC_STARTER_CLI_PATH` | Path to the `claude` CLI if it is not on `PATH`     |
@@ -630,6 +631,7 @@ Copy `.env.docker.example` to `.env` and set provider keys as needed. onWatch ca
 | `ANTHROPIC_TOKEN`       | Anthropic token (auto-detected if not set) | --         |
 | `ANTHROPIC_TOKEN_<NAME>` | Extra Anthropic account (multi-account)   | --         |
 | `ANTHROPIC_REFRESH_TOKEN_<NAME>` | Refresh token for account `<name>` (optional) | -- |
+| `ANTHROPIC_CONFIG_DIRS` | Extra Claude config dirs, comma-separated | -- |
 | `CODEX_TOKEN`           | Codex OAuth access token (recommended; required for Codex-only) | -- |
 | `MINIMAX_API_KEY`       | MiniMax Coding Plan API key                | --         |
 | `MINIMAX_REGION`        | MiniMax region: `global` (default) or `cn` | `global`   |

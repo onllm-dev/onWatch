@@ -346,7 +346,7 @@ func (s *Store) getBadAnthropicCycles(quotaName string) ([]*AnthropicResetCycle,
 func (s *Store) recalculateAnthropicCycle(cycle *AnthropicResetCycle, quotaName string, logger *slog.Logger) (bool, int, int, error) {
 	// The replacement cycles stay on the bad cycle's account, and only that
 	// account's snapshots decide where the boundaries are.
-	accountID := s.anthropicDefaultAccountID
+	accountID := s.anthropicDefaultAccountID.Load()
 	if err := s.db.QueryRow(`SELECT account_id FROM anthropic_reset_cycles WHERE id = ?`, cycle.ID).Scan(&accountID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, 0, 0, fmt.Errorf("failed to read cycle account: %w", err)
 	}
@@ -491,7 +491,7 @@ type resetBoundary struct {
 // getAnthropicSnapshotsInRange returns the System default account's snapshots
 // for a quota within a time range.
 func (s *Store) getAnthropicSnapshotsInRange(quotaName string, start, end time.Time) ([]snapshotPoint, error) {
-	return s.getAnthropicSnapshotsInRangeForAccount(s.anthropicDefaultAccountID, quotaName, start, end)
+	return s.getAnthropicSnapshotsInRangeForAccount(s.anthropicDefaultAccountID.Load(), quotaName, start, end)
 }
 
 // getAnthropicSnapshotsInRangeForAccount returns one account's snapshots for a

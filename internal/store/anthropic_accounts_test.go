@@ -274,3 +274,63 @@ func TestEnsureAnthropicAccountIdentity(t *testing.T) {
 		t.Errorf("provider_accounts id 1 = %q, %v", codexName, err)
 	}
 }
+
+// A /login to another account in ~/.claude must not merge that account's
+// usage into the first one's history. The System default follows whoever is
+// signed in to ~/.claude, each account keeps its own row, and switching back
+// returns to the first row. The choice survives a restart.
+func TestAnthropicDefaultFollowsTheLoginInClaudeDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "onwatch.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.EnsureAnthropicAccount("uuid-a", "Ann (Pro)", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := time.Now().UTC().Add(3 * time.Hour)
+	insert := func(util float64) {
+		t.Helper()
+		if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{CapturedAt: time.Now().UTC(), RawJSON: `{}`,
+			Quotas: []api.AnthropicQuota{{Name: "five_hour", Utilization: util, ResetsAt: &reset}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(10)
+
+	b, err := s.EnsureAnthropicAccount("uuid-b", "Bob (Max 5x)", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b == a || s.AnthropicDefaultAccountID() != b {
+		t.Fatalf("after /login to B: default = %d, B = %d, A = %d; want B as its own default row", s.AnthropicDefaultAccountID(), b, a)
+	}
+	insert(70)
+	if got, _ := s.QueryLatestAnthropicForAccount(a); got == nil || got.Quotas[0].Utilization != 10 {
+		t.Fatalf("A's latest = %+v, want its own 10%%", got)
+	}
+	if got, _ := s.QueryLatestAnthropicForAccount(b); got == nil || got.Quotas[0].Utilization != 70 {
+		t.Fatalf("B's latest = %+v, want its own 70%%", got)
+	}
+	accounts, _ := s.QueryAnthropicAccounts()
+	if len(accounts) != 2 || accounts[0].ID != b || !accounts[0].IsDefault || accounts[1].ID != a || accounts[1].IsDefault {
+		t.Fatalf("accounts = %+v, want B (default) first, then A", accounts)
+	}
+	if accounts[1].Label != "Ann (Pro)" {
+		t.Fatalf("A's label = %q, the switch must not relabel it", accounts[1].Label)
+	}
+
+	s.Close()
+	s, err = New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.AnthropicDefaultAccountID() != b {
+		t.Fatalf("after restart default = %d, want B %d", s.AnthropicDefaultAccountID(), b)
+	}
+	if back, err := s.EnsureAnthropicAccount("uuid-a", "Ann (Pro)", true); err != nil || back != a || s.AnthropicDefaultAccountID() != a {
+		t.Fatalf("switching back = %d (err %v), default %d; want A %d", back, err, s.AnthropicDefaultAccountID(), a)
+	}
+}

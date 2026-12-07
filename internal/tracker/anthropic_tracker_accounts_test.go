@@ -80,3 +80,40 @@ func TestAnthropicTrackerPerAccountSurvivesInterleaving(t *testing.T) {
 		t.Errorf("negative control: %d closed cycles, expected the shared tracker to split on each alternation", len(closed))
 	}
 }
+
+// The System default's tracker follows a /login switch in ~/.claude: B's
+// samples open B's own cycle, A's cycle is left as it was, and A's last values
+// are not used as B's baseline.
+func TestAnthropicDefaultTrackerFollowsTheLoginSwitch(t *testing.T) {
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, _ := s.EnsureAnthropicAccount("uuid-a", "A", true)
+	tr := NewAnthropicTracker(s, nil)
+	now := time.Now().UTC()
+	reset := now.Add(3 * time.Hour)
+	if err := tr.Process(makeAnthropicSnapshot(now, "five_hour", 80, &reset)); err != nil {
+		t.Fatal(err)
+	}
+
+	b, _ := s.EnsureAnthropicAccount("uuid-b", "B", true)
+	if tr.AccountID() != b {
+		t.Fatalf("tracker account = %d, want the new default %d", tr.AccountID(), b)
+	}
+	if err := tr.Process(makeAnthropicSnapshot(now.Add(time.Minute), "five_hour", 5, &reset)); err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := s.QueryActiveAnthropicCycleForAccount(a, "five_hour")
+	cb, _ := s.QueryActiveAnthropicCycleForAccount(b, "five_hour")
+	if ca == nil || ca.PeakUtilization != 80 {
+		t.Fatalf("A's cycle = %+v, want it untouched at 80", ca)
+	}
+	if cb == nil || cb.PeakUtilization != 5 || cb.TotalDelta != 0 {
+		t.Fatalf("B's cycle = %+v, want its own cycle at 5 with no delta from A", cb)
+	}
+	if hist, _ := s.QueryAnthropicCycleHistoryForAccount(a, "five_hour", 10); len(hist) != 0 {
+		t.Fatalf("A's cycle was closed by B's sample: %+v", hist)
+	}
+}

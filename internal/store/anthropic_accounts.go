@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -33,22 +34,75 @@ func anthropicAccountName(externalID string) string {
 
 // EnsureAnthropicAccount returns the provider_accounts id for a Claude login.
 //
-// The System default login always maps to the "default" row (its external id
-// follows whoever is logged in there). Any other login is looked up by its
-// external id first, so two config dirs signed in to the same account share
-// one row, and a login that matches the System default's external id maps to
-// the default row. Nothing is ever renamed: Codex's helper renames a sole
-// default row, which would make the System default account disappear.
+// isDefault marks the login ~/.claude is signed in to: the System default,
+// whose token onWatch refreshes. That row keeps one account's history only.
+// When ~/.claude is signed in to another account (a /login switch), that
+// account's own row becomes the System default, so two accounts are never
+// merged into one history; switching back returns to the first row. A row
+// without an external id yet adopts the first identity it sees.
+//
+// Any other login is looked up by its external id first, so two config dirs
+// signed in to the same account share one row, and a login that matches an
+// existing row maps to it. Nothing is ever renamed: Codex's helper renames a
+// sole default row, which would make the System default account disappear.
 func (s *Store) EnsureAnthropicAccount(externalID, label string, isDefault bool) (int64, error) {
 	if isDefault {
-		id := s.anthropicDefaultAccountID
-		if externalID != "" || label != "" {
-			if err := s.setAnthropicAccountIdentity(id, externalID, label); err != nil {
-				return 0, err
-			}
-		}
-		return id, nil
+		return s.ensureAnthropicDefaultLogin(externalID, label)
 	}
+	return s.ensureAnthropicLoginRow(externalID, label)
+}
+
+// anthropicDefaultAccountSetting persists which row is the System default.
+const anthropicDefaultAccountSetting = "anthropic_default_account_id"
+
+func (s *Store) ensureAnthropicDefaultLogin(externalID, label string) (int64, error) {
+	s.anthropicDefaultMu.Lock()
+	defer s.anthropicDefaultMu.Unlock()
+	cur := s.anthropicDefaultAccountID.Load()
+	if externalID == "" {
+		if label != "" {
+			return cur, s.setAnthropicAccountIdentity(cur, "", label)
+		}
+		return cur, nil
+	}
+	var curExt string
+	if err := s.db.QueryRow(
+		`SELECT COALESCE(external_id, '') FROM provider_accounts WHERE id = ?`, cur,
+	).Scan(&curExt); err != nil {
+		return 0, fmt.Errorf("store.EnsureAnthropicAccount: read default: %w", err)
+	}
+	if curExt == "" || curExt == externalID {
+		return cur, s.setAnthropicAccountIdentity(cur, externalID, label)
+	}
+	id, err := s.ensureAnthropicLoginRow(externalID, label)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.SetSetting(anthropicDefaultAccountSetting, strconv.FormatInt(id, 10)); err != nil {
+		return 0, fmt.Errorf("store.EnsureAnthropicAccount: save default: %w", err)
+	}
+	s.anthropicDefaultAccountID.Store(id)
+	return id, nil
+}
+
+// AnthropicAccountExternalID returns the external id (Claude account uuid,
+// "dir:..." or "profile:...") recorded for an Anthropic account, "" if none.
+func (s *Store) AnthropicAccountExternalID(id int64) (string, error) {
+	var ext string
+	err := s.db.QueryRow(
+		`SELECT COALESCE(external_id, '') FROM provider_accounts WHERE id = ? AND provider = 'anthropic'`, id,
+	).Scan(&ext)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store.AnthropicAccountExternalID: %w", err)
+	}
+	return ext, nil
+}
+
+// ensureAnthropicLoginRow returns the row of a login, creating it if needed.
+func (s *Store) ensureAnthropicLoginRow(externalID, label string) (int64, error) {
 	if externalID == "" {
 		return 0, errors.New("store.EnsureAnthropicAccount: empty external id")
 	}
@@ -156,12 +210,13 @@ func (s *Store) RememberAnthropicConfigDir(dir string) error {
 // time, the System default first. Rows are kept forever; callers filter by
 // LastSeenAt.
 func (s *Store) QueryAnthropicAccounts() ([]AnthropicAccount, error) {
+	defaultID := s.anthropicDefaultAccountID.Load()
 	rows, err := s.db.Query(
 		`SELECT pa.id, pa.name, COALESCE(pa.metadata, ''), COALESCE(pa.external_id, ''),
 			(SELECT MAX(captured_at) FROM anthropic_snapshots WHERE account_id = pa.id)
 		 FROM provider_accounts pa
 		 WHERE pa.provider = 'anthropic'
-		 ORDER BY (pa.name = 'default') DESC, pa.id ASC`,
+		 ORDER BY (pa.id = ?) DESC, pa.id ASC`, defaultID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store.QueryAnthropicAccounts: %w", err)
@@ -180,7 +235,7 @@ func (s *Store) QueryAnthropicAccounts() ([]AnthropicAccount, error) {
 			_ = json.Unmarshal([]byte(metadata), &meta)
 		}
 		a.Label = meta.Label
-		a.IsDefault = a.ID == s.anthropicDefaultAccountID
+		a.IsDefault = a.ID == defaultID
 		if lastSeen.Valid {
 			a.LastSeenAt, _ = time.Parse(time.RFC3339Nano, lastSeen.String)
 		}

@@ -234,3 +234,31 @@ func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+// A response describes one account from start to end: the summary tracker is
+// bound to the account resolved when the request began, even if ~/.claude is
+// signed in to another account meanwhile.
+func TestAnthropicSummaryTrackerIsBoundToOneAccount(t *testing.T) {
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, _ := s.EnsureAnthropicAccount("uuid-a", "A", true)
+	h := NewHandler(s, nil, nil, nil, createTestConfigWithAnthropic())
+	h.SetAnthropicTracker(tracker.NewAnthropicTracker(s, nil))
+
+	tr := h.anthropicTrackerFor(0)
+	if tr == nil || tr.AccountID() != a {
+		t.Fatalf("tracker for the default = %v, want one for A %d", tr, a)
+	}
+	if _, err := s.EnsureAnthropicAccount("uuid-b", "B", true); err != nil {
+		t.Fatal(err)
+	}
+	if tr.AccountID() != a {
+		t.Fatalf("summary tracker moved to %d during the request, want it fixed on A %d", tr.AccountID(), a)
+	}
+	if got := h.anthropicResolveAccount(0); got != s.AnthropicDefaultAccountID() || got == a {
+		t.Fatalf("resolved default = %d, want B %d", got, s.AnthropicDefaultAccountID())
+	}
+}

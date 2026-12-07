@@ -394,6 +394,38 @@ func claudeSettingsPath() string {
 	return filepath.Join(home, ".claude", "settings.json")
 }
 
+// bridgeConfigDirs are the extra Claude config dirs (ANTHROPIC_CONFIG_DIRS)
+// whose settings.json also carries the bridge.
+var bridgeConfigDirs struct {
+	mu   sync.Mutex
+	dirs []string
+}
+
+// SetStatuslineBridgeConfigDirs sets the extra config dirs whose statusline
+// gets the bridge, besides ~/.claude. Call before SetupStatuslineBridge.
+func SetStatuslineBridgeConfigDirs(dirs []string) {
+	bridgeConfigDirs.mu.Lock()
+	defer bridgeConfigDirs.mu.Unlock()
+	bridgeConfigDirs.dirs = append([]string(nil), dirs...)
+}
+
+// bridgeSettingsPaths lists every settings.json the bridge belongs in:
+// ~/.claude's when Claude Code is installed, then each configured dir's.
+func bridgeSettingsPaths() []string {
+	var paths []string
+	if isClaudeCodeInstalled() {
+		if p := claudeSettingsPath(); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	bridgeConfigDirs.mu.Lock()
+	defer bridgeConfigDirs.mu.Unlock()
+	for _, dir := range bridgeConfigDirs.dirs {
+		paths = append(paths, filepath.Join(dir, "settings.json"))
+	}
+	return paths
+}
+
 // isClaudeCodeInstalled checks if Claude Code appears to be installed
 // by looking for the ~/.claude/ directory.
 func isClaudeCodeInstalled() bool {
@@ -524,24 +556,26 @@ func removeUnrunnableBridge(logger *slog.Logger) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	settings, err := readClaudeSettings()
-	if err != nil {
-		return
+	for _, path := range bridgeSettingsPaths() {
+		settings, err := readClaudeSettings(path)
+		if err != nil {
+			continue
+		}
+		userCmd, ok := stripBridgeSnippet(getCurrentStatusLineCommand(settings))
+		if !ok {
+			continue
+		}
+		if userCmd == "" {
+			delete(settings, "statusLine")
+		} else {
+			setStatusLineCommand(settings, userCmd)
+		}
+		if err := writeClaudeSettings(path, settings); err != nil {
+			logger.Warn("Failed to remove statusline bridge that PowerShell cannot run", "settings", path, "error", err)
+			continue
+		}
+		logger.Info("Removed statusline bridge from Claude Code settings: Git Bash not found, so Claude Code runs the statusline in PowerShell, which cannot run it", "settings", path)
 	}
-	userCmd, ok := stripBridgeSnippet(getCurrentStatusLineCommand(settings))
-	if !ok {
-		return
-	}
-	if userCmd == "" {
-		delete(settings, "statusLine")
-	} else {
-		setStatusLineCommand(settings, userCmd)
-	}
-	if err := writeClaudeSettings(settings); err != nil {
-		logger.Warn("Failed to remove statusline bridge that PowerShell cannot run", "error", err)
-		return
-	}
-	logger.Info("Removed statusline bridge from Claude Code settings: Git Bash not found, so Claude Code runs the statusline in PowerShell, which cannot run it")
 }
 
 // bridgeShellAvailable reports whether Claude Code will run the statusline
@@ -595,9 +629,8 @@ func isRegularFile(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// readClaudeSettings reads and parses ~/.claude/settings.json.
-func readClaudeSettings() (map[string]interface{}, error) {
-	path := claudeSettingsPath()
+// readClaudeSettings reads and parses a Claude Code settings.json.
+func readClaudeSettings(path string) (map[string]interface{}, error) {
 	if path == "" {
 		return nil, fmt.Errorf("cannot determine settings path")
 	}
@@ -618,9 +651,8 @@ func readClaudeSettings() (map[string]interface{}, error) {
 	return settings, nil
 }
 
-// writeClaudeSettings writes settings to ~/.claude/settings.json atomically.
-func writeClaudeSettings(settings map[string]interface{}) error {
-	path := claudeSettingsPath()
+// writeClaudeSettings writes a Claude Code settings.json atomically.
+func writeClaudeSettings(path string, settings map[string]interface{}) error {
 	if path == "" {
 		return fmt.Errorf("cannot determine settings path")
 	}
@@ -695,7 +727,8 @@ func SetupStatuslineBridge(logger *slog.Logger) error {
 		logger = slog.Default()
 	}
 
-	if !isClaudeCodeInstalled() {
+	paths := bridgeSettingsPaths()
+	if len(paths) == 0 {
 		logger.Debug("Claude Code not detected, statusline bridge not configured")
 		return nil
 	}
@@ -717,10 +750,18 @@ func SetupStatuslineBridge(logger *slog.Logger) error {
 		_ = os.MkdirAll(dataDir, 0o700)
 	}
 
-	settings, err := readClaudeSettings()
+	for _, path := range paths {
+		setupBridgeAt(path, logger)
+	}
+	return nil
+}
+
+// setupBridgeAt puts the bridge into one settings.json.
+func setupBridgeAt(path string, logger *slog.Logger) {
+	settings, err := readClaudeSettings(path)
 	if err != nil {
-		logger.Warn("Cannot read Claude Code settings, skipping statusline bridge setup", "error", err)
-		return nil
+		logger.Warn("Cannot read Claude Code settings, skipping statusline bridge setup", "settings", path, "error", err)
+		return
 	}
 
 	currentCmd := getCurrentStatusLineCommand(settings)
@@ -729,23 +770,22 @@ func SetupStatuslineBridge(logger *slog.Logger) error {
 	// An outdated snippet is replaced in place.
 	newCmd, changed := bridgedCommand(currentCmd)
 	if !changed {
-		logger.Debug("Statusline bridge already configured")
-		return nil
+		logger.Debug("Statusline bridge already configured", "settings", path)
+		return
 	}
 	setStatusLineCommand(settings, newCmd)
-	if err := writeClaudeSettings(settings); err != nil {
-		logger.Warn("Failed to configure statusline bridge", "error", err)
-		return nil
+	if err := writeClaudeSettings(path, settings); err != nil {
+		logger.Warn("Failed to configure statusline bridge", "settings", path, "error", err)
+		return
 	}
 
 	if hasBridgeSnippet(currentCmd) {
-		logger.Info("Updated statusline bridge")
+		logger.Info("Updated statusline bridge", "settings", path)
 	} else if currentCmd == "" {
-		logger.Info("Configured statusline bridge (standalone)")
+		logger.Info("Configured statusline bridge (standalone)", "settings", path)
 	} else {
-		logger.Info("Configured statusline bridge (prepended to existing command)")
+		logger.Info("Configured statusline bridge (prepended to existing command)", "settings", path)
 	}
-	return nil
 }
 
 // EnsureStatuslineBridge performs a periodic health check to verify the bridge
@@ -759,7 +799,8 @@ func EnsureStatuslineBridge(logger *slog.Logger) {
 	}
 	bridgeSetup.lastCheck = time.Now()
 
-	if !isClaudeCodeInstalled() || isBridgeDisabled() {
+	paths := bridgeSettingsPaths()
+	if len(paths) == 0 || isBridgeDisabled() {
 		return
 	}
 	if !bridgeShellAvailable() {
@@ -767,26 +808,28 @@ func EnsureStatuslineBridge(logger *slog.Logger) {
 		return
 	}
 
-	settings, err := readClaudeSettings()
-	if err != nil {
-		return
-	}
+	for _, path := range paths {
+		settings, err := readClaudeSettings(path)
+		if err != nil {
+			continue
+		}
 
-	currentCmd := getCurrentStatusLineCommand(settings)
-	newCmd, changed := bridgedCommand(currentCmd)
-	if !changed {
-		return // Still healthy
-	}
+		currentCmd := getCurrentStatusLineCommand(settings)
+		newCmd, changed := bridgedCommand(currentCmd)
+		if !changed {
+			continue // Still healthy
+		}
 
-	// Bridge was removed (user changed their statusline) or is outdated - re-prepend
-	setStatusLineCommand(settings, newCmd)
-	if err := writeClaudeSettings(settings); err == nil {
-		if hasBridgeSnippet(currentCmd) {
-			logger.Info("Statusline bridge updated")
-		} else if currentCmd == "" {
-			logger.Info("Statusline bridge re-established (standalone)")
-		} else {
-			logger.Info("Statusline bridge re-prepended to user command")
+		// Bridge was removed (user changed their statusline) or is outdated - re-prepend
+		setStatusLineCommand(settings, newCmd)
+		if err := writeClaudeSettings(path, settings); err == nil {
+			if hasBridgeSnippet(currentCmd) {
+				logger.Info("Statusline bridge updated", "settings", path)
+			} else if currentCmd == "" {
+				logger.Info("Statusline bridge re-established (standalone)", "settings", path)
+			} else {
+				logger.Info("Statusline bridge re-prepended to user command", "settings", path)
+			}
 		}
 	}
 }
@@ -797,26 +840,37 @@ func DisableStatuslineBridge(logger *slog.Logger) error {
 		logger = slog.Default()
 	}
 
-	settings, err := readClaudeSettings()
-	if err != nil {
-		return fmt.Errorf("read settings: %w", err)
+	paths := bridgeSettingsPaths()
+	if len(paths) == 0 {
+		paths = []string{claudeSettingsPath()}
 	}
+	removed := false
+	for _, path := range paths {
+		settings, err := readClaudeSettings(path)
+		if err != nil {
+			return fmt.Errorf("read settings: %w", err)
+		}
 
-	currentCmd := getCurrentStatusLineCommand(settings)
-	if !hasBridgeSnippet(currentCmd) {
+		currentCmd := getCurrentStatusLineCommand(settings)
+		if !hasBridgeSnippet(currentCmd) {
+			continue
+		}
+		removed = true
+
+		// Strip our snippet, restore user's original command
+		originalCmd := removeBridgeSnippet(currentCmd)
+		if originalCmd == "" {
+			delete(settings, "statusLine")
+		} else {
+			setStatusLineCommand(settings, originalCmd)
+		}
+		if err := writeClaudeSettings(path, settings); err != nil {
+			return fmt.Errorf("write settings: %w", err)
+		}
+	}
+	if !removed {
 		logger.Info("Statusline bridge not configured, nothing to disable")
 		return nil
-	}
-
-	// Strip our snippet, restore user's original command
-	originalCmd := removeBridgeSnippet(currentCmd)
-	if originalCmd == "" {
-		delete(settings, "statusLine")
-	} else {
-		setStatusLineCommand(settings, originalCmd)
-	}
-	if err := writeClaudeSettings(settings); err != nil {
-		return fmt.Errorf("write settings: %w", err)
 	}
 
 	// Clean up statusline data file

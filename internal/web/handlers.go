@@ -6811,20 +6811,30 @@ func (h *Handler) anthropicRequestAccount(r *http.Request) int64 {
 	if id := anthropicAccountParam(r); id > 0 {
 		return id
 	}
-	return h.anthropicPrimaryAccount()
+	return h.anthropicResolveAccount(h.anthropicPrimaryAccount())
 }
 
 // anthropicTrackerFor returns the tracker that summarizes an account. Summaries
 // only read the store, so a non-default account gets a fresh tracker bound to
 // it. nil when tracking is off.
+//
+// The tracker is always bound to one concrete account, even for the System
+// default: the live default tracker follows a /login switch, and a response
+// must not describe one account at the start and another at the end.
 func (h *Handler) anthropicTrackerFor(account int64) *tracker.AnthropicTracker {
 	if h.anthropicTracker == nil || h.store == nil {
 		return nil
 	}
-	if account <= 0 || account == h.store.AnthropicDefaultAccountID() {
-		return h.anthropicTracker
+	return tracker.NewAnthropicTrackerForAccount(h.store, h.logger, h.anthropicResolveAccount(account))
+}
+
+// anthropicResolveAccount turns 0 (the System default) into the concrete
+// account it is right now, so one response reads one account throughout.
+func (h *Handler) anthropicResolveAccount(account int64) int64 {
+	if account <= 0 && h.store != nil {
+		return h.store.AnthropicDefaultAccountID()
 	}
-	return tracker.NewAnthropicTrackerForAccount(h.store, h.logger, account)
+	return account
 }
 
 // currentAnthropic returns Anthropic quota status.
@@ -6872,6 +6882,7 @@ func (h *Handler) anthropicPrimaryAccount() int64 {
 // builder prefers the per-quota merge and falls back to the single latest
 // snapshot, so only a failure of both reads is a storage failure.
 func (h *Handler) buildAnthropicCurrentForAccountOK(account int64) (response map[string]interface{}, readOK bool, hasData bool) {
+	account = h.anthropicResolveAccount(account)
 	now := time.Now().UTC()
 	response = map[string]interface{}{
 		"capturedAt": now.Format(time.RFC3339),
@@ -7235,6 +7246,7 @@ func (h *Handler) buildAnthropicSummaryMap() map[string]interface{} {
 
 // buildAnthropicSummaryMapForAccount builds one account's summary response.
 func (h *Handler) buildAnthropicSummaryMapForAccount(account int64) map[string]interface{} {
+	account = h.anthropicResolveAccount(account)
 	response := map[string]interface{}{}
 	if tr := h.anthropicTrackerFor(account); tr != nil && h.store != nil {
 		latest, err := h.store.QueryLatestAnthropicForAccount(account)
@@ -7286,6 +7298,7 @@ func (h *Handler) buildAnthropicInsights(hidden map[string]bool, rangeDur time.D
 // buildAnthropicInsightsForAccount builds one account's insights with
 // per-quota analytics.
 func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, rangeDur time.Duration, account int64) insightsResponse {
+	account = h.anthropicResolveAccount(account)
 	resp := insightsResponse{Stats: []insightStat{}, Insights: []insightItem{}}
 	if h.store == nil {
 		return resp

@@ -151,6 +151,16 @@ type AnthropicAgent struct {
 	accountLabel string
 	reauthHint   string
 
+	// defaultSeen is the System default account id at the previous poll; a
+	// change means ~/.claude was signed in to another account.
+	defaultSeen int64
+	// awaitingToken is set by such a switch until the stored token differs
+	// from switchedFromToken: ~/.claude.json can name the new account before
+	// Claude Code has written its token, and until then a response is the
+	// previous account's.
+	awaitingToken     bool
+	switchedFromToken string
+
 	// credsWriter persists a rotated OAuth pair. nil writes Claude Code's
 	// credentials (api.WriteAnthropicCredentials); a profile account writes
 	// its own file, so one account's one-time refresh tokens never land in
@@ -364,7 +374,8 @@ func (a *AnthropicAgent) recordOtherAccountSample(rl *StatuslineRateLimits, tran
 	if a.accounts == nil {
 		return false
 	}
-	accountID, isDefault, err := a.accounts.Resolve(transcript)
+	rawMtime, _ := readStatuslineMtime(a.statuslinePath)
+	accountID, isDefault, err := a.accounts.ResolveSample(transcript, rawMtime)
 	if err != nil {
 		// Storing it as the default's could put another login's usage in the
 		// default's history, so the sample is dropped.
@@ -378,7 +389,6 @@ func (a *AnthropicAgent) recordOtherAccountSample(rl *StatuslineRateLimits, tran
 	if isDefault {
 		return false
 	}
-	rawMtime, _ := readStatuslineMtime(a.statuslinePath)
 	snapshot := statuslineToSnapshot(rl, readStatuslineCapturedAt(a.statuslinePath, now))
 	snapshot.AccountID = accountID
 	inserted, err := a.accounts.Record(snapshot, rawMtime)
@@ -658,6 +668,11 @@ func (a *AnthropicAgent) applyRefreshedTokens(newTokens *api.OAuthTokenResponse,
 	}
 	a.client.SetToken(newTokens.AccessToken)
 	a.lastToken = newTokens.AccessToken
+	if a.awaitingToken {
+		// Rotated from the previous login's refresh token, so still that
+		// account's: only a token Claude Code writes ends the wait.
+		a.switchedFromToken = newTokens.AccessToken
+	}
 }
 
 // clearPendingTokens forgets an unsaved token pair once it is saved or
@@ -897,11 +912,50 @@ func (a *AnthropicAgent) proactiveRefresh(ctx context.Context, creds *api.Anthro
 	}
 }
 
+// syncDefaultLogin makes the System default follow the account signed in to
+// ~/.claude, so a /login to another account starts that account's own history
+// instead of continuing the previous one's. The open usage session belongs to
+// the previous account and is closed, and the API schedule is read again for
+// the new one.
+func (a *AnthropicAgent) syncDefaultLogin() {
+	if a.accountID != 0 || a.accounts == nil || a.store == nil {
+		return
+	}
+	a.accounts.SyncDefault()
+	id := a.store.AnthropicDefaultAccountID()
+	if a.defaultSeen != 0 && id != a.defaultSeen {
+		if a.sm != nil {
+			a.sm.Close()
+		}
+		a.lastAPIPoll = time.Time{}
+		a.lastAPIPollRead = false
+		if a.tokenRefresh != nil && a.lastToken != "" {
+			a.awaitingToken = true
+			a.switchedFromToken = a.lastToken
+		}
+	}
+	a.defaultSeen = id
+}
+
+// defaultLoginUnchanged reports whether ~/.claude is still signed in to the
+// account this poll started with. Always true for a profile account or
+// without a router.
+func (a *AnthropicAgent) defaultLoginUnchanged() bool {
+	if a.accountID != 0 || a.accounts == nil || a.store == nil {
+		return true
+	}
+	a.accounts.SyncDefault()
+	return a.store.AnthropicDefaultAccountID() == a.defaultSeen
+}
+
 // poll performs a single Anthropic poll cycle: fetch quotas, store snapshot, process with tracker.
 func (a *AnthropicAgent) poll(ctx context.Context) {
 	if a.pollingCheck != nil && !a.pollingCheck() {
 		return // polling disabled for this provider
 	}
+
+	// Notice a /login switch in ~/.claude before anything is stored.
+	a.syncDefaultLogin()
 
 	// Save a refreshed pair that an earlier poll could not persist.
 	a.retryPendingSave()
@@ -1309,6 +1363,21 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 	}
 
 processResponse:
+	if !a.defaultLoginUnchanged() {
+		// ~/.claude was signed in to another account while the request was
+		// in flight: the token used and the account signed in may differ, so
+		// the response could belong to either. The next poll starts clean.
+		a.logger.Info("Claude login in ~/.claude changed during the poll; discarding the response")
+		return
+	}
+	if a.awaitingToken {
+		if a.lastToken == a.switchedFromToken {
+			a.logger.Info("Waiting for the new Claude login's token; discarding a response made with the previous one")
+			return
+		}
+		a.awaitingToken = false
+		a.switchedFromToken = ""
+	}
 	pollSucceeded("anthropic", a.accountKey())
 	// Reaching here means a poll succeeded, whether directly or via one of the
 	// recovery paths that goto here. Clear all auth failure and retry

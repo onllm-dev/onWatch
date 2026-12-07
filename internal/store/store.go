@@ -9,7 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
@@ -22,8 +25,11 @@ type Store struct {
 	db *sql.DB
 	// anthropicDefaultAccountID is the provider_accounts id of the System
 	// default Claude login, resolved by migrateSchema. It is never assumed to
-	// be 1: Codex owns that id.
-	anthropicDefaultAccountID int64
+	// be 1: Codex owns that id. It changes when ~/.claude is signed in to
+	// another account (see EnsureAnthropicAccount), so it is atomic;
+	// anthropicDefaultMu serializes those switches.
+	anthropicDefaultAccountID atomic.Int64
+	anthropicDefaultMu        sync.Mutex
 }
 
 // Session represents an agent session
@@ -2420,7 +2426,7 @@ func (s *Store) migrateAnthropicSessions(idleTimeout time.Duration) error {
 	// default account.
 	snapRows, err := s.db.Query(
 		`SELECT id, captured_at FROM anthropic_snapshots WHERE account_id = ? ORDER BY captured_at ASC, id ASC`,
-		s.anthropicDefaultAccountID,
+		s.anthropicDefaultAccountID.Load(),
 	)
 	if err != nil {
 		return err
@@ -2919,7 +2925,17 @@ func (s *Store) migrateAnthropicAccounts() error {
 	`).Scan(&defaultID); err != nil {
 		return fmt.Errorf("failed to resolve default anthropic account: %w", err)
 	}
-	s.anthropicDefaultAccountID = defaultID
+	s.anthropicDefaultAccountID.Store(defaultID)
+	// The login ~/.claude was last signed in to may own another row (see
+	// EnsureAnthropicAccount); it stays the System default across restarts.
+	if v, err := s.GetSetting(anthropicDefaultAccountSetting); err == nil && v != "" {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+			var exists int
+			if s.db.QueryRow(`SELECT COUNT(*) FROM provider_accounts WHERE id = ? AND provider = 'anthropic'`, id).Scan(&exists) == nil && exists == 1 {
+				s.anthropicDefaultAccountID.Store(id)
+			}
+		}
+	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -2963,13 +2979,13 @@ func (s *Store) migrateAnthropicAccounts() error {
 // AnthropicDefaultAccountID is the provider_accounts id of the System default
 // Claude login.
 func (s *Store) AnthropicDefaultAccountID() int64 {
-	return s.anthropicDefaultAccountID
+	return s.anthropicDefaultAccountID.Load()
 }
 
 // anthropicAccount maps 0 (unset) to the default account.
 func (s *Store) anthropicAccount(accountID int64) int64 {
 	if accountID <= 0 {
-		return s.anthropicDefaultAccountID
+		return s.anthropicDefaultAccountID.Load()
 	}
 	return accountID
 }

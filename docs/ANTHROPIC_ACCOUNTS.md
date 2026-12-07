@@ -29,8 +29,51 @@ Switching logins does not mix their data:
 - The System default is the only login whose token onWatch refreshes, as it
   always has.
 
-Nothing needs configuring. A login appears once onWatch has seen a session in
-it.
+With a profile manager such as orca nothing needs configuring: it copies
+`~/.claude/settings.json`, and with it the onWatch statusline hook, into each
+login's dir. A login appears once onWatch has seen a session in it.
+
+### Without a profile manager: `CLAUDE_CONFIG_DIR`
+
+If you keep a second login in its own config dir yourself, for example:
+
+```sh
+alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'
+```
+
+tell onWatch about that dir:
+
+```env
+ANTHROPIC_CONFIG_DIRS=~/.claude-work,~/.claude-personal
+```
+
+Entries are separated by commas (or `:`, `;` on Windows), and `~` is expanded.
+At startup onWatch adds its statusline hook to each dir's `settings.json`,
+keeping any statusline command you already have. It also starts tracking the
+dir's login right away. Each dir must exist, and `~/.claude` itself is not
+listed. This needs `ANTHROPIC_SOURCE=auto` (the default) or `statusline`. As
+with any other login, onWatch only reads these dirs' tokens.
+
+### Switching accounts with `/login`
+
+If you switch accounts inside the one `~/.claude` with `/login`, each account
+still keeps its own history. The System default is whichever account is
+signed in to `~/.claude` right now. After a switch, that account's data goes
+to its own entry, and the previous account keeps its history up to the switch.
+Switching back continues the first account's history. onWatch picks the
+switch up from `~/.claude.json` on its next poll.
+
+Right after a switch onWatch errs on the side of dropping data. It drops a
+statusline sample written before the switch, and a usage reading taken while
+Claude Code is still writing the new token. The next sample or poll fills
+the gap. The same applies to a `/login` inside any other config dir.
+
+With an explicit `ANTHROPIC_TOKEN`, the System default is that token's
+account, whoever is signed in to `~/.claude`. It takes the first login it
+sees there, and a later `/login` in `~/.claude` goes to an account of its
+own. If the token belongs to an account other than the one signed in to
+`~/.claude`, set `ANTHROPIC_SOURCE=api`. Otherwise that login's statusline
+samples are counted as the token's.
 
 ## Profile accounts
 

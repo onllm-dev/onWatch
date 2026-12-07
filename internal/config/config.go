@@ -61,6 +61,9 @@ type Config struct {
 	AnthropicToken     string // ANTHROPIC_TOKEN or auto-detected
 	AnthropicAutoToken bool   // true if token was auto-detected
 	AnthropicSource    string // ANTHROPIC_SOURCE: "auto" (default), "statusline", "api"
+	// AnthropicConfigDirs lists extra Claude Code config dirs to track
+	// (ANTHROPIC_CONFIG_DIRS), for logins kept apart with CLAUDE_CONFIG_DIR.
+	AnthropicConfigDirs []string
 	// AnthropicHasAccounts is true when profile accounts exist
 	// (ANTHROPIC_TOKEN_<NAME> or <data dir>/anthropic-profiles/*.json).
 	AnthropicHasAccounts bool
@@ -460,6 +463,7 @@ func loadFromEnvAndFlags(flags *flagValues) (*Config, error) {
 	if cfg.AnthropicSource == "" {
 		cfg.AnthropicSource = "auto"
 	}
+	cfg.AnthropicConfigDirs = parseAnthropicConfigDirs(os.Getenv("ANTHROPIC_CONFIG_DIRS"))
 
 	// Copilot provider
 	cfg.CopilotToken = os.Getenv("COPILOT_TOKEN")
@@ -1418,4 +1422,23 @@ func (c *Config) OpenCodeGoConfigured() bool {
 
 func (c *Config) openCodeGoConfiguredLocked() bool {
 	return c.OpenCodeGoAPIKey != "" || (c.OpenCodeGoWorkspaceID != "" && c.OpenCodeGoAuthCookie != "")
+}
+
+// parseAnthropicConfigDirs splits ANTHROPIC_CONFIG_DIRS on the OS path list
+// separator or commas and expands a leading ~. Validation (absolute, existing)
+// happens where the dirs are used.
+func parseAnthropicConfigDirs(raw string) []string {
+	var dirs []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == os.PathListSeparator }) {
+		dir := strings.TrimSpace(part)
+		if dir == "~" || strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				dir = filepath.Join(home, dir[1:])
+			}
+		}
+		if dir != "" {
+			dirs = append(dirs, filepath.Clean(dir))
+		}
+	}
+	return dirs
 }

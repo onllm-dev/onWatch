@@ -1362,9 +1362,16 @@ func run() error {
 		anthropicSource := cfg.AnthropicSource
 		logger.Info("Anthropic data source configured", "source", anthropicSource)
 
+		// Claude logins in other config dirs (ANTHROPIC_CONFIG_DIRS) get the
+		// statusline hook too, so their sessions report like ~/.claude's.
+		anthropicConfigDirs := agent.ValidAnthropicConfigDirs(cfg.AnthropicConfigDirs, logger)
+
 		// Set up statusline bridge for "auto" and "statusline" modes
 		if anthropicSource == "auto" || anthropicSource == "statusline" {
+			agent.SetStatuslineBridgeConfigDirs(anthropicConfigDirs)
 			agent.SetupStatuslineBridge(logger)
+		} else if len(anthropicConfigDirs) > 0 {
+			logger.Warn("ANTHROPIC_CONFIG_DIRS needs ANTHROPIC_SOURCE=auto or statusline; ignored in api mode")
 		}
 
 		anthropicSm := agent.NewSessionManager(db, "anthropic", idleTimeout, logger)
@@ -1380,13 +1387,25 @@ func run() error {
 			})
 		}
 
+		// In "api" mode the router only notices a /login switch in ~/.claude,
+		// so each account keeps its own history. That needs the token to be
+		// ~/.claude's own, so an explicit ANTHROPIC_TOKEN skips it.
+		if anthropicSource == "api" && cfg.AnthropicAutoToken {
+			anthropicAg.SetAccountRouter(agent.NewAnthropicAccountRouter(db, logger))
+		}
+
 		// Enable statusline bridge for "auto" and "statusline" modes
 		if anthropicSource == "auto" || anthropicSource == "statusline" {
 			anthropicAg.EnableStatuslineBridge()
 			// Every Claude login's sessions write the statusline; keep each
 			// login's samples on its own account (read-only for non-default).
 			anthropicRouter := agent.NewAnthropicAccountRouter(db, logger)
+			// An explicit ANTHROPIC_TOKEN polled through the API is that
+			// token's account whoever is signed in to ~/.claude; statusline
+			// data is always ~/.claude's own login.
+			anthropicRouter.SetFollowDefaultLogin(cfg.AnthropicAutoToken || anthropicSource == "statusline")
 			anthropicAg.SetAccountRouter(anthropicRouter)
+			agent.RegisterAnthropicConfigDirs(anthropicRouter, anthropicConfigDirs, logger)
 			// Quotas only the usage API reports (Weekly Fable on Max) need
 			// API polls for those logins too. Their tokens are only read,
 			// never refreshed or written; "statusline" mode makes no API
@@ -2941,6 +2960,7 @@ func printHelp() {
 	fmt.Println("  ZAI_REGION             Z.ai region: global or cn (default: global)")
 	fmt.Println("  ANTHROPIC_TOKEN         Anthropic token (auto-detected if not set)")
 	fmt.Println("  ANTHROPIC_TOKEN_<NAME>  Extra Anthropic account (optional ANTHROPIC_REFRESH_TOKEN_<NAME>)")
+	fmt.Println("  ANTHROPIC_CONFIG_DIRS   Extra Claude config dirs (CLAUDE_CONFIG_DIR logins), comma-separated")
 	fmt.Println("  COPILOT_TOKEN           GitHub Copilot token (PAT with copilot scope)")
 	fmt.Println("  CODEX_TOKEN             Codex OAuth token (recommended; required for Codex-only)")
 	fmt.Println("  MINIMAX_API_KEY         MiniMax API key")

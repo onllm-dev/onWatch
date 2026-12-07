@@ -3,6 +3,7 @@ package tracker
 import (
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/onllm-dev/onwatch/v2/internal/api"
@@ -17,11 +18,15 @@ import (
 // windows and reset times, so feeding both into one tracker would close and
 // reopen cycles on every alternation; the agent keeps one tracker per account.
 type AnthropicTracker struct {
-	store      *store.Store
-	logger     *slog.Logger
-	accountID  int64
-	lastValues map[string]float64 // quota_name -> last utilization %
-	lastResets map[string]string  // quota_name -> last resets_at string
+	store  *store.Store
+	logger *slog.Logger
+	// account is the provider_accounts id cycles are recorded for. A tracker
+	// made for the System default (followsDefault) follows it when ~/.claude
+	// is signed in to another account, starting that account's state afresh.
+	account        atomic.Int64
+	followsDefault bool
+	lastValues     map[string]float64 // quota_name -> last utilization %
+	lastResets     map[string]string  // quota_name -> last resets_at string
 	// lastCaptured is the capturedAt of the newest sample processed per quota.
 	// Statusline samples carry the file mtime and API samples the poll time,
 	// and the agent re-submits the unchanged statusline sample every poll, so
@@ -79,28 +84,46 @@ func NewAnthropicTrackerForAccount(st *store.Store, logger *slog.Logger, account
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if accountID <= 0 && st != nil {
+	followsDefault := accountID <= 0
+	if followsDefault && st != nil {
 		accountID = st.AnthropicDefaultAccountID()
 	}
-	return &AnthropicTracker{
-		store:        st,
-		logger:       logger,
-		accountID:    accountID,
-		lastValues:   make(map[string]float64),
-		lastResets:   make(map[string]string),
-		lastCaptured: make(map[string]time.Time),
+	t := &AnthropicTracker{
+		store:          st,
+		logger:         logger,
+		followsDefault: followsDefault,
+		lastValues:     make(map[string]float64),
+		lastResets:     make(map[string]string),
+		lastCaptured:   make(map[string]time.Time),
 
 		reorderWindow: DefaultAnthropicReorderWindow,
 	}
+	t.account.Store(accountID)
+	return t
 }
 
 // AccountID is the provider_accounts id this tracker records cycles for.
-func (t *AnthropicTracker) AccountID() int64 { return t.accountID }
+func (t *AnthropicTracker) AccountID() int64 {
+	if t.followsDefault && t.store != nil {
+		return t.store.AnthropicDefaultAccountID()
+	}
+	return t.account.Load()
+}
 
 // Process iterates over all quotas in the snapshot, detects resets, and updates cycles.
 func (t *AnthropicTracker) Process(snapshot *api.AnthropicSnapshot) error {
-	if snapshot.AccountID > 0 && snapshot.AccountID != t.accountID {
-		return fmt.Errorf("anthropic tracker: snapshot for account %d sent to the tracker for account %d", snapshot.AccountID, t.accountID)
+	if id := t.AccountID(); id != t.account.Load() {
+		// ~/.claude is signed in to another account now. Its cycles are its
+		// own, so nothing from the previous account carries over.
+		t.account.Store(id)
+		t.lastValues = make(map[string]float64)
+		t.lastResets = make(map[string]string)
+		t.lastCaptured = make(map[string]time.Time)
+		t.hasLast = false
+	}
+	accountID := t.account.Load()
+	if snapshot.AccountID > 0 && snapshot.AccountID != accountID {
+		return fmt.Errorf("anthropic tracker: snapshot for account %d sent to the tracker for account %d", snapshot.AccountID, accountID)
 	}
 	for _, quota := range snapshot.Quotas {
 		if err := t.processQuota(quota, snapshot.CapturedAt); err != nil {
@@ -136,7 +159,7 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 	quotaName := quota.Name
 	currentUtil := quota.Utilization
 
-	cycle, err := t.store.QueryActiveAnthropicCycleForAccount(t.accountID, quotaName)
+	cycle, err := t.store.QueryActiveAnthropicCycleForAccount(t.account.Load(), quotaName)
 	if err != nil {
 		return fmt.Errorf("failed to query active cycle: %w", err)
 	}
@@ -156,11 +179,11 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 
 	if cycle == nil {
 		// First snapshot for this quota -- create new cycle
-		_, err := t.store.CreateAnthropicCycleForAccount(t.accountID, quotaName, capturedAt, quota.ResetsAt)
+		_, err := t.store.CreateAnthropicCycleForAccount(t.account.Load(), quotaName, capturedAt, quota.ResetsAt)
 		if err != nil {
 			return fmt.Errorf("failed to create cycle: %w", err)
 		}
-		if err := t.store.UpdateAnthropicCycleForAccount(t.accountID, quotaName, currentUtil, 0); err != nil {
+		if err := t.store.UpdateAnthropicCycleForAccount(t.account.Load(), quotaName, currentUtil, 0); err != nil {
 			return fmt.Errorf("failed to set initial peak: %w", err)
 		}
 		t.lastValues[quotaName] = currentUtil
@@ -230,15 +253,15 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 		}
 
 		// Close old cycle at the actual reset time
-		if err := t.store.CloseAnthropicCycleForAccount(t.accountID, quotaName, cycleEndTime, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+		if err := t.store.CloseAnthropicCycleForAccount(t.account.Load(), quotaName, cycleEndTime, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
 			return fmt.Errorf("failed to close cycle: %w", err)
 		}
 
 		// Create new cycle starting from capturedAt (when we actually detected it)
-		if _, err := t.store.CreateAnthropicCycleForAccount(t.accountID, quotaName, capturedAt, quota.ResetsAt); err != nil {
+		if _, err := t.store.CreateAnthropicCycleForAccount(t.account.Load(), quotaName, capturedAt, quota.ResetsAt); err != nil {
 			return fmt.Errorf("failed to create new cycle: %w", err)
 		}
-		if err := t.store.UpdateAnthropicCycleForAccount(t.accountID, quotaName, currentUtil, 0); err != nil {
+		if err := t.store.UpdateAnthropicCycleForAccount(t.account.Load(), quotaName, currentUtil, 0); err != nil {
 			return fmt.Errorf("failed to set initial peak: %w", err)
 		}
 
@@ -270,14 +293,14 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 			if currentUtil > cycle.PeakUtilization {
 				cycle.PeakUtilization = currentUtil
 			}
-			if err := t.store.UpdateAnthropicCycleForAccount(t.accountID, quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+			if err := t.store.UpdateAnthropicCycleForAccount(t.account.Load(), quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
 				return fmt.Errorf("failed to update cycle: %w", err)
 			}
 		} else {
 			// First time seeing this quota after tracker started -- update peak if higher
 			if currentUtil > cycle.PeakUtilization {
 				cycle.PeakUtilization = currentUtil
-				if err := t.store.UpdateAnthropicCycleForAccount(t.accountID, quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+				if err := t.store.UpdateAnthropicCycleForAccount(t.account.Load(), quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
 					return fmt.Errorf("failed to update cycle: %w", err)
 				}
 			}
@@ -286,7 +309,7 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 		// First snapshot after restart -- update peak if higher
 		if currentUtil > cycle.PeakUtilization {
 			cycle.PeakUtilization = currentUtil
-			if err := t.store.UpdateAnthropicCycleForAccount(t.accountID, quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
+			if err := t.store.UpdateAnthropicCycleForAccount(t.account.Load(), quotaName, cycle.PeakUtilization, cycle.TotalDelta); err != nil {
 				return fmt.Errorf("failed to update cycle: %w", err)
 			}
 		}
@@ -301,12 +324,13 @@ func (t *AnthropicTracker) processQuota(quota api.AnthropicQuota, capturedAt tim
 
 // UsageSummary returns computed stats for a specific Anthropic quota.
 func (t *AnthropicTracker) UsageSummary(quotaName string) (*AnthropicSummary, error) {
-	activeCycle, err := t.store.QueryActiveAnthropicCycleForAccount(t.accountID, quotaName)
+	accountID := t.AccountID()
+	activeCycle, err := t.store.QueryActiveAnthropicCycleForAccount(accountID, quotaName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query active cycle: %w", err)
 	}
 
-	history, err := t.store.QueryAnthropicCycleHistoryForAccount(t.accountID, quotaName)
+	history, err := t.store.QueryAnthropicCycleHistoryForAccount(accountID, quotaName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query cycle history: %w", err)
 	}
@@ -343,7 +367,7 @@ func (t *AnthropicTracker) UsageSummary(quotaName string) (*AnthropicSummary, er
 		}
 
 		// Get latest snapshot for current utilization
-		latest, err := t.store.QueryLatestAnthropicForAccount(t.accountID)
+		latest, err := t.store.QueryLatestAnthropicForAccount(accountID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query latest: %w", err)
 		}
