@@ -217,43 +217,43 @@ describe('insight cards', () => {
   }));
   const visible = (el) => [...el.querySelectorAll('.insight-card')].filter(c => c.getAttribute('data-overflow') !== 'hidden');
 
-  it('shows three insights and puts the rest behind a labelled disclosure', () => {
+  it('shows six insights and puts the rest behind a labelled disclosure', () => {
     const el = container('insights-cards');
-    renderInsightCards(el, many(5));
+    renderInsightCards(el, many(8));
     if (el.querySelector('.insights-more-btn').getAttribute('aria-expanded') === 'true') {
       el.querySelector('.insights-more-btn').click();
     }
-    expect(visible(el)).toHaveLength(3);
+    expect(visible(el)).toHaveLength(6);
     const more = el.querySelector('.insights-more-btn');
     expect(more.textContent).toBe('Show 2 more');
     expect(more.getAttribute('aria-expanded')).toBe('false');
 
     more.click();
-    expect(visible(el)).toHaveLength(5);
+    expect(visible(el)).toHaveLength(8);
     expect(more.textContent).toBe('Show fewer');
     expect(more.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('keeps an opened list open when the poll re-renders it', () => {
     const el = container('insights-cards');
-    renderInsightCards(el, many(4));
+    renderInsightCards(el, many(7));
     const more = el.querySelector('.insights-more-btn');
     // The open state is remembered per list, so start from closed.
     if (more.getAttribute('aria-expanded') === 'true') more.click();
     more.click();
-    renderInsightCards(el, many(4));
-    expect(visible(el)).toHaveLength(4);
+    renderInsightCards(el, many(7));
+    expect(visible(el)).toHaveLength(7);
     expect(el.querySelectorAll('.insights-more-btn')).toHaveLength(1);
     el.querySelector('.insights-more-btn').click();
-    renderInsightCards(el, many(4));
-    expect(visible(el)).toHaveLength(3);
+    renderInsightCards(el, many(7));
+    expect(visible(el)).toHaveLength(6);
   });
 
-  it('adds no disclosure for three or fewer insights', () => {
+  it('adds no disclosure for six or fewer insights', () => {
     const el = container('insights-cards');
-    renderInsightCards(el, many(3));
+    renderInsightCards(el, many(6));
     expect(el.querySelector('.insights-more-btn')).toBeNull();
-    expect(visible(el)).toHaveLength(3);
+    expect(visible(el)).toHaveLength(6);
   });
 });
 

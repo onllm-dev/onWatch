@@ -6867,7 +6867,7 @@ function buildInsightCardsHTML(insights) {
 // Insight lists show the first INSIGHT_LIST_VISIBLE rows and put the rest
 // behind a labelled disclosure. An opened list stays open across the
 // auto-refresh re-render; listKey names the list (provider, account box).
-const INSIGHT_LIST_VISIBLE = 3;
+const INSIGHT_LIST_VISIBLE = 6;
 const expandedInsightLists = new Set();
 
 function applyInsightDisclosure(list, listKey) {

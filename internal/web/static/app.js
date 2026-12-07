@@ -5897,7 +5897,7 @@
     </article>`;
     }).join("");
   }
-  var INSIGHT_LIST_VISIBLE = 3;
+  var INSIGHT_LIST_VISIBLE = 6;
   var expandedInsightLists = /* @__PURE__ */ new Set();
   function applyInsightDisclosure(list, listKey) {
     list.querySelector(":scope > .insights-more-btn")?.remove();
