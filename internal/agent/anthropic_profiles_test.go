@@ -71,7 +71,8 @@ func TestSeedAnthropicProfilesFromEnv_WritesAndPreservesRotation(t *testing.T) {
 	if side := ReadAnthropicProfileCredentials(filepath.Join(dir, "side.json")); side == nil || side.RefreshToken != "" {
 		t.Fatalf("unexpected side creds: %+v", side)
 	}
-	if info, err := os.Stat(workPath); err != nil || info.Mode().Perm()&0o077 != 0 {
+	// Windows has no Unix permission bits; the file is private by its ACL.
+	if info, err := os.Stat(workPath); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
 		t.Fatalf("profile file must be private, got %v (err %v)", info.Mode().Perm(), err)
 	}
 

@@ -31,7 +31,7 @@ func TestParseAnthropicConfigDirs(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	raw := "~/.claude-work, /opt/claude-b" + string(os.PathListSeparator) + " ," + string(os.PathListSeparator) + "~"
 	got := parseAnthropicConfigDirs(raw)
-	want := []string{filepath.Join(home, ".claude-work"), "/opt/claude-b", home}
+	want := []string{filepath.Join(home, ".claude-work"), filepath.Clean("/opt/claude-b"), home}
 	if !slices.Equal(got, want) {
 		t.Fatalf("dirs = %v, want %v", got, want)
 	}
