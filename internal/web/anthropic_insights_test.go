@@ -319,3 +319,57 @@ func TestAnthropicIdleQuotaHiddenFromLoggingAndSummary(t *testing.T) {
 		t.Fatal("summary still has the idle quota")
 	}
 }
+
+// The "Typical 5-hour window" tile counts windows by reset time, like the
+// windows-this-week card. Peaks of 85, 70, 49 and 98 never halve, but they
+// are three windows (the 49 and 98 records share a reset: one window
+// recorded twice), averaging 84%, not one window at 98%.
+func TestAnthropicInsights_TypicalWindowCountsWindowsByReset(t *testing.T) {
+	now := time.Now().UTC()
+	h, s := insightsFixture(t, quota("five_hour", 7, 4*time.Hour), quota("seven_day", 57, 5*24*time.Hour))
+	acct := s.AnthropicDefaultAccountID()
+	base := now.Add(-20 * time.Hour)
+	for _, c := range []struct {
+		start, reset time.Duration
+		peak         float64
+	}{
+		{0, 5 * time.Hour, 85},
+		{5 * time.Hour, 10 * time.Hour, 70},
+		{10 * time.Hour, 15 * time.Hour, 49},
+		{11 * time.Hour, 15 * time.Hour, 98},
+	} {
+		reset := base.Add(c.reset)
+		start := base.Add(c.start)
+		if _, err := s.CreateAnthropicCycleForAccount(acct, "five_hour", start, &reset); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CloseAnthropicCycleForAccount(acct, "five_hour", start.Add(time.Hour), c.peak, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp := h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour)
+	for _, st := range resp.Stats {
+		if st.Label == "Typical 5-hour window" {
+			if st.Value != "84%" || st.Sublabel != "avg of 3 windows" {
+				t.Fatalf("tile = %+v, want 84%% avg of 3 windows", st)
+			}
+			return
+		}
+	}
+	t.Fatalf("no 5-hour tile in %+v", resp.Stats)
+}
+
+// Old cycles with no reset time are one window while they start within a
+// window length of each other.
+func TestAnthropicWindows_CyclesWithoutResetTime(t *testing.T) {
+	base := time.Now().UTC().Add(-48 * time.Hour)
+	cyc := func(start time.Duration, peak float64) *store.AnthropicResetCycle {
+		return &store.AnthropicResetCycle{CycleStart: base.Add(start), PeakUtilization: peak}
+	}
+	got := anthropicWindows([]*store.AnthropicResetCycle{
+		cyc(0, 30), cyc(time.Hour, 50), cyc(6*time.Hour, 40), cyc(20*time.Hour, 0),
+	}, 5*time.Hour)
+	if len(got) != 3 || got[0].peak != 50 || got[1].peak != 40 || got[2].peak != 0 {
+		t.Fatalf("windows = %+v, want peaks 50, 40, 0", got)
+	}
+}

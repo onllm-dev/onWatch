@@ -7337,14 +7337,25 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 		return resp
 	}
 
-	// Completed periods of the 5-hour and weekly limits, for the tiles.
+	// Completed windows of the 5-hour and weekly limits, for the tiles:
+	// grouped by reset time like the windows-this-week card, and only those
+	// that were used.
 	quotaBillingCount := map[string]int{}
 	quotaBillingAvg := map[string]float64{}
 	for _, name := range []string{"five_hour", "seven_day"} {
 		cycles, err := h.store.QueryAnthropicCycleHistoryForAccount(account, name, 50)
-		if err == nil && len(cycles) > 0 {
-			quotaBillingCount[name] = anthropicBillingPeriodCount(cycles)
-			quotaBillingAvg[name] = anthropicBillingPeriodAvg(cycles)
+		if err != nil {
+			continue
+		}
+		var sum float64
+		for _, w := range anthropicWindows(cycles, anthropicWindowLength(name)) {
+			if w.peak > 0 {
+				quotaBillingCount[name]++
+				sum += w.peak
+			}
+		}
+		if n := quotaBillingCount[name]; n > 0 {
+			quotaBillingAvg[name] = sum / float64(n)
 		}
 	}
 
@@ -7601,6 +7612,56 @@ func (h *Handler) recentAnthropicRate(account int64, name string, since time.Tim
 	return delta / elapsed.Hours(), true
 }
 
+// anthropicWindow is one window of a limit, however many cycles recorded it.
+type anthropicWindow struct {
+	resetsAt *time.Time
+	start    time.Time
+	peak     float64
+}
+
+// anthropicWindows groups reset cycles into the windows they belong to. A
+// window is a reset time: cycles whose reset times lie within half a window
+// of each other are one window recorded more than once, in whatever order
+// (the reported reset time can shift by minutes, and history merged from two
+// logins before they were kept apart alternates between two reset times).
+// A cycle with no reset time (older history) joins the previous such window
+// when it starts within one window length of it. Windows come out in time
+// order with the highest peak seen.
+func anthropicWindows(cycles []*store.AnthropicResetCycle, length time.Duration) []anthropicWindow {
+	sorted := append([]*store.AnthropicResetCycle(nil), cycles...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].CycleStart.Before(sorted[j].CycleStart) })
+	var windows []anthropicWindow
+	lastNoReset := -1
+next:
+	for _, c := range sorted {
+		if c.ResetsAt != nil {
+			for i := range windows {
+				w := &windows[i]
+				if w.resetsAt == nil {
+					continue
+				}
+				if gap := c.ResetsAt.Sub(*w.resetsAt); gap < length/2 && gap > -length/2 {
+					if c.PeakUtilization > w.peak {
+						w.peak = c.PeakUtilization
+					}
+					continue next
+				}
+			}
+			windows = append(windows, anthropicWindow{resetsAt: c.ResetsAt, start: c.CycleStart, peak: c.PeakUtilization})
+			continue
+		}
+		if lastNoReset >= 0 && c.CycleStart.Sub(windows[lastNoReset].start) < length {
+			if c.PeakUtilization > windows[lastNoReset].peak {
+				windows[lastNoReset].peak = c.PeakUtilization
+			}
+			continue
+		}
+		windows = append(windows, anthropicWindow{start: c.CycleStart, peak: c.PeakUtilization})
+		lastNoReset = len(windows) - 1
+	}
+	return windows
+}
+
 // anthropicWindowsThisWeek counts the 5-hour windows used since the weekly
 // limit last reset, with their average and busiest use. A window is a reset
 // time: cycles whose reset times lie within half a window of each other are
@@ -7620,31 +7681,7 @@ func (h *Handler) anthropicWindowsThisWeek(account int64, quotas map[string]api.
 	if active, err := h.store.QueryActiveAnthropicCycleForAccount(account, "five_hour"); err == nil && active != nil && !active.CycleStart.Before(weekStart) {
 		cycles = append(cycles, active)
 	}
-	sort.Slice(cycles, func(i, j int) bool { return cycles[i].CycleStart.Before(cycles[j].CycleStart) })
-
-	type window struct {
-		resetsAt *time.Time
-		peak     float64
-	}
-	var windows []window
-next:
-	for _, c := range cycles {
-		if c.ResetsAt != nil {
-			for i := range windows {
-				w := &windows[i]
-				if w.resetsAt == nil {
-					continue
-				}
-				if gap := c.ResetsAt.Sub(*w.resetsAt); gap < 150*time.Minute && gap > -150*time.Minute {
-					if c.PeakUtilization > w.peak {
-						w.peak = c.PeakUtilization
-					}
-					continue next
-				}
-			}
-		}
-		windows = append(windows, window{resetsAt: c.ResetsAt, peak: c.PeakUtilization})
-	}
+	windows := anthropicWindows(cycles, 5*time.Hour)
 	var used int
 	var sum, busiest float64
 	for _, w := range windows {
@@ -7778,64 +7815,6 @@ func billingPeriodPeak(cycles []*store.ResetCycle) float64 {
 		}
 	}
 	return peak
-}
-
-// anthropicBillingPeriod represents an actual Anthropic billing period
-// (many mini-cycles from renewsAt jitter merged into one real period).
-type anthropicBillingPeriod struct {
-	start   time.Time
-	maxPeak float64 // highest PeakUtilization across mini-cycles in this period
-}
-
-// groupAnthropicBillingPeriods merges micro-cycles caused by renewsAt jitter
-// into actual billing periods. A real reset is detected when PeakUtilization
-// drops by >50% (utilization went back to ~0). Cycles expected sorted DESC.
-func groupAnthropicBillingPeriods(cycles []*store.AnthropicResetCycle) []anthropicBillingPeriod {
-	if len(cycles) == 0 {
-		return nil
-	}
-
-	// Process in chronological order (oldest first)
-	last := len(cycles) - 1
-	current := anthropicBillingPeriod{
-		start:   cycles[last].CycleStart,
-		maxPeak: cycles[last].PeakUtilization,
-	}
-
-	var periods []anthropicBillingPeriod
-	for i := last - 1; i >= 0; i-- {
-		c := cycles[i]
-		if current.maxPeak > 5 && c.PeakUtilization < current.maxPeak*0.5 {
-			// Peak dropped significantly - this is a real reset
-			periods = append(periods, current)
-			current = anthropicBillingPeriod{
-				start:   c.CycleStart,
-				maxPeak: c.PeakUtilization,
-			}
-		} else if c.PeakUtilization > current.maxPeak {
-			current.maxPeak = c.PeakUtilization
-		}
-	}
-	periods = append(periods, current)
-	return periods
-}
-
-// anthropicBillingPeriodCount returns the number of real billing periods.
-func anthropicBillingPeriodCount(cycles []*store.AnthropicResetCycle) int {
-	return len(groupAnthropicBillingPeriods(cycles))
-}
-
-// anthropicBillingPeriodAvg returns the avg peak utilization per real billing period.
-func anthropicBillingPeriodAvg(cycles []*store.AnthropicResetCycle) float64 {
-	periods := groupAnthropicBillingPeriods(cycles)
-	if len(periods) == 0 {
-		return 0
-	}
-	var total float64
-	for _, p := range periods {
-		total += p.maxPeak
-	}
-	return total / float64(len(periods))
 }
 
 func compactNum(v float64) string {
