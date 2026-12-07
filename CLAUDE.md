@@ -90,7 +90,7 @@ The Go pre-commit line above no longer covers these tests, so run `./app.sh --te
 5. Add to `internal/web/handlers.go` endpoints
 6. Update dashboard JS in `internal/web/frontend/` (add a module, import it from `main.js`), then run `./app.sh --generate`; `static/app.js` is generated and committed, never edited by hand
 
-**API Docs:** See `docs/` for provider-specific setup (COPILOT_SETUP.md, CODEX_SETUP.md, ANTIGRAVITY_SETUP.md, GEMINI_SETUP.md, CURSOR_SETUP.md, KIMI_SETUP.md, GROK_SETUP.md, MOONSHOT_SETUP.md, DEEPSEEK_SETUP.md, OPENCODE_SETUP.md, OLLAMA_SETUP.md, MUSE_SETUP.md, COMMANDCODE_SETUP.md, MISTRAL_SETUP.md, ZENMUX_SETUP.md, ALIBABA_SETUP.md) and WEBHOOK_SETUP.md for outbound HTTP notifications
+**API Docs:** See `docs/` for provider-specific setup (COPILOT_SETUP.md, CODEX_SETUP.md, ANTIGRAVITY_SETUP.md, GEMINI_SETUP.md, CURSOR_SETUP.md, KIMI_SETUP.md, GROK_SETUP.md, MOONSHOT_SETUP.md, DEEPSEEK_SETUP.md, OPENCODE_SETUP.md, OLLAMA_SETUP.md, MUSE_SETUP.md, COMMANDCODE_SETUP.md, MISTRAL_SETUP.md, ZENMUX_SETUP.md, ALIBABA_SETUP.md), ANTHROPIC_ACCOUNTS.md for multiple Claude accounts (local logins read-only, profile accounts owned) and WEBHOOK_SETUP.md for outbound HTTP notifications
 
 **Containers:** `IsDockerEnvironment()` in `config.go` detects Docker/K8s. Containers run foreground only.
 

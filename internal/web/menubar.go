@@ -493,7 +493,7 @@ func (h *Handler) buildMenubarProviders(settings *menubar.Settings, includeHidde
 			}
 		}
 		multi := len(logins) > 1
-		if !multi {
+		if len(logins) == 0 || (!multi && logins[0].IsDefault) {
 			logins = []store.AnthropicAccount{{IsDefault: true}}
 		}
 		for _, login := range logins {

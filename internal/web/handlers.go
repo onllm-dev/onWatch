@@ -1368,7 +1368,7 @@ func (h *Handler) isProviderConfigured(provider string) bool {
 func (h *Handler) providerConfiguredFromConfig(provider string) (configured, needsDetect bool) {
 	switch provider {
 	case "anthropic":
-		return strings.TrimSpace(h.config.AnthropicToken) != "", true
+		return strings.TrimSpace(h.config.AnthropicToken) != "" || h.config.AnthropicHasAccounts, true
 	case "synthetic":
 		return strings.TrimSpace(h.config.SyntheticAPIKey) != "", false
 	case "zai":
@@ -6805,6 +6805,15 @@ func anthropicAccountParam(r *http.Request) int64 {
 	return id
 }
 
+// anthropicRequestAccount is the account an Anthropic endpoint describes:
+// ?account= when given, else the primary account (see anthropicPrimaryAccount).
+func (h *Handler) anthropicRequestAccount(r *http.Request) int64 {
+	if id := anthropicAccountParam(r); id > 0 {
+		return id
+	}
+	return h.anthropicPrimaryAccount()
+}
+
 // anthropicTrackerFor returns the tracker that summarizes an account. Summaries
 // only read the store, so a non-default account gets a fresh tracker bound to
 // it. nil when tracking is off.
@@ -6820,7 +6829,7 @@ func (h *Handler) anthropicTrackerFor(account int64) *tracker.AnthropicTracker {
 
 // currentAnthropic returns Anthropic quota status.
 func (h *Handler) currentAnthropic(w http.ResponseWriter, r *http.Request) {
-	response, _, _ := h.buildAnthropicCurrentForAccountOK(anthropicAccountParam(r))
+	response, _, _ := h.buildAnthropicCurrentForAccountOK(h.anthropicRequestAccount(r))
 	respondJSON(w, http.StatusOK, response)
 }
 
@@ -6833,9 +6842,30 @@ func (h *Handler) buildAnthropicCurrent() map[string]interface{} {
 }
 
 // buildAnthropicCurrentOK is buildAnthropicCurrent with an explicit storage
-// outcome, for the System default account.
+// outcome, for the System default account, or for the first profile account
+// when there is no System default login to show.
 func (h *Handler) buildAnthropicCurrentOK() (response map[string]interface{}, readOK bool, hasData bool) {
-	return h.buildAnthropicCurrentForAccountOK(0)
+	return h.buildAnthropicCurrentForAccountOK(h.anthropicPrimaryAccount())
+}
+
+// anthropicPrimaryAccount is the account shown where only one Anthropic
+// account fits (the All view): the System default (0), unless it is not
+// offered at all (see anthropicActiveAccounts), then the first account that is.
+func (h *Handler) anthropicPrimaryAccount() int64 {
+	if h.store == nil || h.config == nil {
+		return 0
+	}
+	h.config.ReadLock()
+	hasDefaultToken := strings.TrimSpace(h.config.AnthropicToken) != ""
+	h.config.ReadUnlock()
+	if hasDefaultToken {
+		return 0
+	}
+	accounts, err := h.anthropicActiveAccounts()
+	if err != nil || len(accounts) == 0 || accounts[0].IsDefault {
+		return 0
+	}
+	return accounts[0].ID
 }
 
 // buildAnthropicCurrentForAccountOK builds one account's current quotas. The
@@ -7069,7 +7099,7 @@ func (h *Handler) historyAnthropic(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	start := now.Add(-duration)
-	snapshots, err := h.store.QueryAnthropicRangeSampledForAccount(anthropicAccountParam(r), start, now)
+	snapshots, err := h.store.QueryAnthropicRangeSampledForAccount(h.anthropicRequestAccount(r), start, now)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic history", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query history")
@@ -7136,7 +7166,7 @@ func (h *Handler) cyclesAnthropic(w http.ResponseWriter, r *http.Request) {
 	rangeDur := parseInsightsRange(r.URL.Query().Get("range"))
 	since := time.Now().UTC().Add(-rangeDur)
 
-	points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(anthropicAccountParam(r), quotaName, since)
+	points, err := h.store.QueryAnthropicUtilizationSeriesForAccount(h.anthropicRequestAccount(r), quotaName, since)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic utilization series", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query cycles")
@@ -7195,7 +7225,7 @@ func anthropicCycleToMap(cycle *store.AnthropicResetCycle) map[string]interface{
 
 // summaryAnthropic returns Anthropic usage summary.
 func (h *Handler) summaryAnthropic(w http.ResponseWriter, r *http.Request) {
-	respondJSON(w, http.StatusOK, h.buildAnthropicSummaryMapForAccount(anthropicAccountParam(r)))
+	respondJSON(w, http.StatusOK, h.buildAnthropicSummaryMapForAccount(h.anthropicRequestAccount(r)))
 }
 
 // buildAnthropicSummaryMap builds the System default account's summary.
@@ -7245,7 +7275,7 @@ func buildAnthropicSummaryResponse(summary *tracker.AnthropicSummary) map[string
 // insightsAnthropic returns Anthropic deep analytics.
 func (h *Handler) insightsAnthropic(w http.ResponseWriter, r *http.Request, rangeDur time.Duration) {
 	hidden := h.getHiddenInsightKeys()
-	respondInsights(w, h.buildAnthropicInsightsForAccount(hidden, rangeDur, anthropicAccountParam(r)))
+	respondInsights(w, h.buildAnthropicInsightsForAccount(hidden, rangeDur, h.anthropicRequestAccount(r)))
 }
 
 // buildAnthropicInsights builds the System default account's insights.
@@ -9127,7 +9157,7 @@ func (h *Handler) cycleOverviewAnthropic(w http.ResponseWriter, r *http.Request)
 	}
 
 	limit := parseCycleOverviewLimit(r)
-	rows, err := h.store.QueryAnthropicCycleOverviewForAccount(anthropicAccountParam(r), groupBy, limit)
+	rows, err := h.store.QueryAnthropicCycleOverviewForAccount(h.anthropicRequestAccount(r), groupBy, limit)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic cycle overview", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query cycle overview")
@@ -13147,7 +13177,7 @@ func (h *Handler) loggingHistoryAnthropic(w http.ResponseWriter, r *http.Request
 	}
 
 	start, end, limit := h.loggingHistoryRangeAndLimit(r)
-	snapshots, err := h.store.QueryAnthropicRangeForAccount(anthropicAccountParam(r), start, end, limit)
+	snapshots, err := h.store.QueryAnthropicRangeForAccount(h.anthropicRequestAccount(r), start, end, limit)
 	if err != nil {
 		h.logger.Error("failed to query Anthropic snapshots", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to query logging history")
@@ -13668,16 +13698,27 @@ func (h *Handler) SimulateAlert(w http.ResponseWriter, r *http.Request) {
 const anthropicAccountActiveWindow = 30 * 24 * time.Hour
 
 // anthropicActiveAccounts lists the Claude logins worth showing: the System
-// default always, others with data in the last anthropicAccountActiveWindow.
-// Every entry has a display label.
+// default, others with data in the last anthropicAccountActiveWindow. Every
+// entry has a display label. The System default is left out only when it has
+// no token and no data, as in a setup with profile accounts alone: it would be
+// an empty account in their place.
 func (h *Handler) anthropicActiveAccounts() ([]store.AnthropicAccount, error) {
 	accounts, err := h.store.QueryAnthropicAccounts()
 	if err != nil {
 		return nil, err
 	}
+	hasDefaultToken := true
+	if h.config != nil {
+		h.config.ReadLock()
+		hasDefaultToken = strings.TrimSpace(h.config.AnthropicToken) != ""
+		h.config.ReadUnlock()
+	}
 	cutoff := time.Now().Add(-anthropicAccountActiveWindow)
 	out := accounts[:0]
 	for _, a := range accounts {
+		if a.IsDefault && !hasDefaultToken && a.LastSeenAt.IsZero() {
+			continue
+		}
 		if !a.IsDefault && (a.LastSeenAt.IsZero() || a.LastSeenAt.Before(cutoff)) {
 			continue
 		}

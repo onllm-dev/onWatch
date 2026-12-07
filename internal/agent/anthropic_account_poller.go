@@ -83,29 +83,47 @@ func NewAnthropicAccountPoller(router *AnthropicAccountRouter, logger *slog.Logg
 	}
 }
 
-// AnthropicRunner runs the System default's agent and the other-login poller
-// under the one "anthropic" manager key, so turning Anthropic off stops both.
+// AnthropicRunner runs the System default's agent, the other-login poller and
+// the profile account agents under the one "anthropic" manager key, so
+// turning Anthropic off stops them all. Any part may be absent: a Docker
+// setup with only ANTHROPIC_TOKEN_<NAME> accounts has no default agent.
 type AnthropicRunner struct {
-	Agent  AgentRunner
-	Logins *AnthropicAccountPoller
+	Agent    AgentRunner
+	Logins   *AnthropicAccountPoller
+	Profiles []AgentRunner
 }
 
-// Run returns when ctx is done or the default agent stops; the poller stops
-// with it.
+// Run returns when ctx is done or the default agent stops; everything else
+// stops with it.
 func (r *AnthropicRunner) Run(ctx context.Context) error {
-	if r.Logins == nil {
+	if r.Logins == nil && len(r.Profiles) == 0 && r.Agent != nil {
 		return r.Agent.Run(ctx)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = r.Logins.Run(ctx)
-	}()
-	err := r.Agent.Run(ctx)
+	var wg sync.WaitGroup
+	if r.Logins != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = r.Logins.Run(ctx)
+		}()
+	}
+	for _, p := range r.Profiles {
+		wg.Add(1)
+		go func(p AgentRunner) {
+			defer wg.Done()
+			_ = p.Run(ctx)
+		}(p)
+	}
+	var err error
+	if r.Agent != nil {
+		err = r.Agent.Run(ctx)
+	} else {
+		<-ctx.Done()
+	}
 	cancel()
-	<-done
+	wg.Wait()
 	return err
 }
 

@@ -812,7 +812,7 @@
       li.tabIndex = -1;
       li.textContent = account.label || "Claude account";
       if (account.isDefault) {
-        li.title = "System default login (~/.claude). onWatch refreshes this account's token; other logins are read-only.";
+        li.title = "System default login (~/.claude). onWatch refreshes this account's token; other Claude Code logins are read-only.";
       }
       const choose = () => {
         closeAnthropicAccountMenu(true);

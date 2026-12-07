@@ -141,6 +141,95 @@ func TestMenubarShowsEveryClaudeLogin(t *testing.T) {
 	}
 }
 
+// A setup with only profile accounts (ANTHROPIC_TOKEN_<NAME> in Docker, no
+// ANTHROPIC_TOKEN and no local Claude Code) has no System default login. The
+// empty default must not be offered or shown in its place: the account list,
+// the All view and the menubar show the profile.
+func TestAnthropicProfileOnlySetupShowsTheProfile(t *testing.T) {
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	work, err := s.EnsureAnthropicAccount("profile:work", "work (Max 5x)", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := time.Now().UTC().Add(3 * time.Hour)
+	if _, err := s.InsertAnthropicSnapshot(&api.AnthropicSnapshot{AccountID: work, CapturedAt: time.Now().UTC().Add(-time.Minute), RawJSON: `{}`,
+		Quotas: []api.AnthropicQuota{{Name: "five_hour", Utilization: 42, ResetsAt: &reset}}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := createTestConfigWithAnthropic()
+	cfg.AnthropicToken = ""
+	cfg.AnthropicHasAccounts = true
+	cfg.SyntheticAPIKey = "syn_test" // the All view needs two providers
+	h := NewHandler(s, nil, nil, nil, cfg)
+	h.SetAnthropicTracker(tracker.NewAnthropicTracker(s, nil))
+
+	accountIDs := func() []int64 {
+		rr := httptest.NewRecorder()
+		h.AnthropicAccounts(rr, httptest.NewRequest(http.MethodGet, "/api/anthropic/accounts", nil))
+		var body struct {
+			Accounts []struct {
+				AccountID int64 `json:"accountId"`
+			} `json:"accounts"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%v: %s", err, rr.Body.String())
+		}
+		var ids []int64
+		for _, a := range body.Accounts {
+			ids = append(ids, a.AccountID)
+		}
+		return ids
+	}
+	if got := accountIDs(); len(got) != 1 || got[0] != work {
+		t.Fatalf("accounts = %v, want only the profile %d", got, work)
+	}
+
+	rr := httptest.NewRecorder()
+	h.Current(rr, httptest.NewRequest(http.MethodGet, "/api/current?provider=both", nil))
+	var both struct {
+		Anthropic struct {
+			Quotas []struct {
+				Name        string  `json:"name"`
+				Utilization float64 `json:"utilization"`
+			} `json:"quotas"`
+		} `json:"anthropic"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &both); err != nil {
+		t.Fatalf("%v: %s", err, rr.Body.String())
+	}
+	if q := both.Anthropic.Quotas; len(q) != 1 || q[0].Utilization != 42 {
+		t.Fatalf("All view Anthropic quotas = %+v, want the profile's 42%%", q)
+	}
+	// The Anthropic page before it knows the account list asks without one.
+	rr = httptest.NewRecorder()
+	h.Current(rr, httptest.NewRequest(http.MethodGet, "/api/current?provider=anthropic", nil))
+	if !strings.Contains(rr.Body.String(), `"utilization":42`) {
+		t.Fatalf("Anthropic page without ?account= = %s, want the profile's 42%%", rr.Body.String())
+	}
+
+	providers, _, _ := h.buildMenubarProviders(menubar.DefaultSettings(), true)
+	var shown []menubar.ProviderCard
+	for _, c := range providers {
+		if strings.HasPrefix(c.ID, "anthropic") {
+			shown = append(shown, c)
+		}
+	}
+	if len(shown) != 1 || len(shown[0].Quotas) == 0 || shown[0].Quotas[0].Percent != 42 {
+		t.Fatalf("menubar Anthropic cards = %+v, want one card with the profile's 42%%", shown)
+	}
+
+	// Once a System default login is configured it is offered again, even
+	// before it has data.
+	cfg.AnthropicToken = "local-token"
+	if got := accountIDs(); len(got) != 2 || got[0] != s.AnthropicDefaultAccountID() {
+		t.Fatalf("accounts with a default token = %v, want the default first, then the profile", got)
+	}
+}
+
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)

@@ -143,6 +143,67 @@ type AnthropicAgent struct {
 	// starter is the auto quota-starter (Beta, issue #162). Off unless
 	// SetAutoStartCheck wires an enablement callback.
 	starter anthropicStarterState
+
+	// accountID is the provider_accounts id this agent polls; 0 is the System
+	// default. A profile account (see NewAnthropicProfileAgent) sets it, with
+	// a display label and the re-authentication hint its alerts give.
+	accountID    int64
+	accountLabel string
+	reauthHint   string
+
+	// credsWriter persists a rotated OAuth pair. nil writes Claude Code's
+	// credentials (api.WriteAnthropicCredentials); a profile account writes
+	// its own file, so one account's one-time refresh tokens never land in
+	// another's store.
+	credsWriter func(accessToken, refreshToken string, expiresIn int) error
+}
+
+// defaultReauthHint is what the System default's auth alerts tell the user.
+const defaultReauthHint = "Re-authenticate with 'claude auth' to resume polling."
+
+// SetAccount scopes the agent to a profile account: snapshots, alerts and the
+// poll status carry that account. reauthHint replaces the 'claude auth'
+// advice in its auth alerts. Call before Run.
+func (a *AnthropicAgent) SetAccount(accountID int64, label, reauthHint string) {
+	a.accountID = accountID
+	a.accountLabel = label
+	a.reauthHint = reauthHint
+}
+
+// AccountID returns the account this agent polls (0 for the System default).
+func (a *AnthropicAgent) AccountID() int64 { return a.accountID }
+
+// AccountLabel returns the account's display label ("" for the System default).
+func (a *AnthropicAgent) AccountLabel() string { return a.accountLabel }
+
+// SetCredentialsWriter overrides where rotated OAuth tokens are persisted.
+func (a *AnthropicAgent) SetCredentialsWriter(fn func(accessToken, refreshToken string, expiresIn int) error) {
+	a.credsWriter = fn
+}
+
+// writeCredentials persists a rotated pair to this account's store.
+func (a *AnthropicAgent) writeCredentials(accessToken, refreshToken string, expiresIn int) error {
+	if a.credsWriter != nil {
+		return a.credsWriter(accessToken, refreshToken, expiresIn)
+	}
+	return api.WriteAnthropicCredentials(accessToken, refreshToken, expiresIn)
+}
+
+// accountKey is the account part of this agent's alert and poll-status keys:
+// empty for the System default, so its existing keys are unchanged.
+func (a *AnthropicAgent) accountKey() string {
+	if a.accountID <= 0 {
+		return ""
+	}
+	return fmt.Sprint(a.accountID)
+}
+
+// reauthAdvice is how the user restores this account's credentials.
+func (a *AnthropicAgent) reauthAdvice() string {
+	if a.reauthHint != "" {
+		return a.reauthHint
+	}
+	return defaultReauthHint
 }
 
 // SetPollingCheck sets a function that is called before each poll.
@@ -161,8 +222,12 @@ func (a *AnthropicAgent) sendAuthErrorNotification(title, message string, isReco
 	if a.notifier == nil {
 		return
 	}
+	if a.accountLabel != "" {
+		title = fmt.Sprintf("%s (%s)", title, a.accountLabel)
+	}
 	a.notifier.SendAuthErrorNotification(notify.AuthErrorAlert{
 		Provider:    "anthropic",
+		AccountID:   a.accountKey(),
 		Title:       title,
 		Message:     message,
 		IsRecovable: isRecoverable,
@@ -575,7 +640,7 @@ func (a *AnthropicAgent) refreshTokenFor(creds *api.AnthropicCredentials) string
 // minting another one-time token while this pair is unsaved only risks losing
 // more of them.
 func (a *AnthropicAgent) applyRefreshedTokens(newTokens *api.OAuthTokenResponse, supersededToken string) {
-	if err := api.WriteAnthropicCredentials(newTokens.AccessToken, newTokens.RefreshToken, newTokens.ExpiresIn); err != nil {
+	if err := a.writeCredentials(newTokens.AccessToken, newTokens.RefreshToken, newTokens.ExpiresIn); err != nil {
 		a.unsavedRefreshCount++
 		backoff := unsavedRefreshBackoffFor(a.unsavedRefreshCount)
 		a.logger.Error("Failed to save refreshed credentials",
@@ -623,7 +688,7 @@ func (a *AnthropicAgent) retryPendingSave() {
 		}
 	}
 	expiresIn := int(time.Until(a.pendingExpiresAt).Seconds())
-	if err := api.WriteAnthropicCredentials(a.pendingAccessToken, a.pendingRefreshToken, expiresIn); err != nil {
+	if err := a.writeCredentials(a.pendingAccessToken, a.pendingRefreshToken, expiresIn); err != nil {
 		a.logger.Warn("Still cannot save refreshed credentials", "error", err)
 		return
 	}
@@ -654,10 +719,10 @@ func (a *AnthropicAgent) noteOAuthRefreshFailure(err error, source string) {
 		a.logger.Error("OAuth refresh token invalid (invalid_grant) - polling PAUSED",
 			"source", source,
 			"error", err,
-			"action", "Re-authenticate with 'claude auth' to resume polling")
+			"action", a.reauthAdvice())
 		a.sendAuthErrorNotification(
 			"OAuth refresh token expired",
-			"Refresh token is invalid or revoked. Re-authenticate with 'claude auth' to resume polling.",
+			"Refresh token is invalid or revoked. "+a.reauthAdvice(),
 			false,
 		)
 	default:
@@ -808,7 +873,7 @@ func (a *AnthropicAgent) proactiveRefresh(ctx context.Context, creds *api.Anthro
 			a.pauseAuth(a.lastToken)
 			a.logger.Error("Proactive OAuth refresh - invalid_grant, polling PAUSED",
 				"error", err,
-				"action", "Re-authenticate with 'claude auth' to resume polling")
+				"action", a.reauthAdvice())
 		} else {
 			a.logger.Error("Proactive OAuth refresh failed", "error", err)
 		}
@@ -879,7 +944,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 			}
 			// The statusline path is a successful refresh even when the OAuth
 			// API later fails this cycle: freshness is what the record means.
-			pollSucceeded("anthropic", "")
+			pollSucceeded("anthropic", a.accountKey())
 			// Only new data goes to the tracker. The unchanged sample was
 			// processed when it was stored; replaying it is older than any API
 			// sample since, and re-runs reset detection on stale data.
@@ -928,7 +993,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 		// the source itself rather than a network/auth failure.
 		if a.statuslinePath != "" && !isStatuslineFresh(a.statuslinePath, a.statuslineStaleness) {
 			if registry := GetPollStatusRegistry(); registry != nil {
-				registry.Report("anthropic", "", PollOutcomeSourceStale)
+				registry.Report("anthropic", a.accountKey(), PollOutcomeSourceStale)
 			}
 		}
 		return
@@ -1045,7 +1110,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 								return
 							}
 							a.logger.Warn("Retry with the stored token failed, will retry next poll", "error", err)
-							pollFailed("anthropic", "", err)
+							pollFailed("anthropic", a.accountKey(), err)
 							return
 						}
 						goto processResponse
@@ -1098,10 +1163,10 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 							a.pauseAuth(a.lastToken)
 							a.logger.Error("OAuth refresh token invalid (invalid_grant) - polling PAUSED",
 								"error", refreshErr,
-								"action", "Re-authenticate with 'claude auth' to resume polling")
+								"action", a.reauthAdvice())
 							a.sendAuthErrorNotification(
 								"OAuth refresh token expired",
-								"Refresh token is invalid or revoked. Re-authenticate with 'claude auth' to resume polling.",
+								"Refresh token is invalid or revoked. "+a.reauthAdvice(),
 								false,
 							)
 						} else {
@@ -1144,7 +1209,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 						} else {
 							a.logger.Error("Retry after token refresh failed", "error", err)
 						}
-						pollFailed("anthropic", "", err)
+						pollFailed("anthropic", a.accountKey(), err)
 						return
 					}
 					// Success! Fall through to process the response
@@ -1211,10 +1276,10 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 							a.pauseAuth(retryToken)
 							a.logger.Error("Anthropic polling PAUSED due to repeated auth failures",
 								"failure_count", a.authFailCount,
-								"action", "Re-authenticate with 'claude auth' to resume polling")
+								"action", a.reauthAdvice())
 							a.sendAuthErrorNotification(
 								"Anthropic polling paused",
-								fmt.Sprintf("Repeated auth failures (%d). Re-authenticate with 'claude auth' to resume.", a.authFailCount),
+								fmt.Sprintf("Repeated auth failures (%d). %s", a.authFailCount, a.reauthAdvice()),
 								false,
 							)
 						}
@@ -1231,7 +1296,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 			}
 		} else {
 			a.logger.Error("Failed to fetch Anthropic quotas", "error", err)
-			pollFailed("anthropic", "", err)
+			pollFailed("anthropic", a.accountKey(), err)
 			return
 		}
 	} else {
@@ -1244,7 +1309,7 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 	}
 
 processResponse:
-	pollSucceeded("anthropic", "")
+	pollSucceeded("anthropic", a.accountKey())
 	// Reaching here means a poll succeeded, whether directly or via one of the
 	// recovery paths that goto here. Clear all auth failure and retry
 	// scheduling so a later pause starts from a fresh backoff rather than
@@ -1256,6 +1321,7 @@ processResponse:
 	// Convert to snapshot and store
 	now := time.Now().UTC()
 	snapshot := resp.ToSnapshot(now)
+	snapshot.AccountID = a.accountID
 
 	if _, err := a.store.InsertAnthropicSnapshot(snapshot); err != nil {
 		a.logger.Error("Failed to insert Anthropic snapshot", "error", err)
@@ -1275,10 +1341,12 @@ processResponse:
 	if a.notifier != nil {
 		for _, q := range snapshot.Quotas {
 			a.notifier.Check(notify.QuotaStatus{
-				Provider:    "anthropic",
-				QuotaKey:    q.Name,
-				Utilization: q.Utilization,
-				ResetAt:     derefTime(q.ResetsAt),
+				Provider:     "anthropic",
+				QuotaKey:     q.Name,
+				Utilization:  q.Utilization,
+				ResetAt:      derefTime(q.ResetsAt),
+				AccountID:    a.accountKey(),
+				AccountLabel: a.accountLabel,
 			})
 		}
 	}

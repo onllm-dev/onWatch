@@ -840,6 +840,14 @@ func run() error {
 		}
 	}
 
+	// Anthropic profile accounts: seed <data dir>/anthropic-profiles from
+	// ANTHROPIC_TOKEN_<NAME>, then load every profile file. They are polled
+	// next to the System default login (or alone, as in Docker).
+	anthropicProfilesDir := agent.AnthropicProfilesDir(filepath.Dir(cfg.DBPath))
+	agent.SeedAnthropicProfilesFromEnv(anthropicProfilesDir, os.Environ(), preflightLogger)
+	anthropicProfiles := agent.LoadAnthropicProfiles(anthropicProfilesDir, preflightLogger)
+	cfg.AnthropicHasAccounts = len(anthropicProfiles) > 0
+
 	isDaemonChild := os.Getenv("_ONWATCH_DAEMON") == "1"
 	// Write early diagnostic to stderr (inherited log file fd) BEFORE slog is configured.
 	// If the daemon child crashes during init, this ensures the log file isn't empty.
@@ -1140,7 +1148,7 @@ func run() error {
 	}
 
 	var anthropicClient *api.AnthropicClient
-	if cfg.HasProvider("anthropic") {
+	if cfg.AnthropicToken != "" {
 		anthropicClient = api.NewAnthropicClient(cfg.AnthropicToken, logger)
 		logger.Info("Anthropic API client configured")
 	}
@@ -1423,6 +1431,36 @@ func run() error {
 		}
 	}
 
+	// One agent per Anthropic profile account, each with its own client,
+	// tracker and credentials file. A profile copied from a Claude login on
+	// this machine is skipped: refreshing it would sign that login out.
+	if len(anthropicProfiles) > 0 {
+		localTokens := []string{cfg.AnthropicToken}
+		if dirs, err := db.AnthropicConfigDirs(); err == nil {
+			for _, dir := range dirs {
+				if c, err := api.ReadAnthropicConfigDirCredentials(dir); err == nil && c != nil {
+					localTokens = append(localTokens, c.AccessToken)
+				}
+			}
+		}
+		anthropicProfiles = agent.SkipLocalLoginProfiles(anthropicProfiles, localTokens, logger)
+	}
+	var anthropicProfileAgs []*agent.AnthropicAgent
+	var anthropicProfileTrs []*tracker.AnthropicTracker
+	for _, prof := range anthropicProfiles {
+		profAg, profTr, err := agent.NewAnthropicProfileAgent(prof, db, cfg.PollInterval, logger)
+		if err != nil {
+			logger.Error("Failed to set up Anthropic profile account", "account", prof.Name, "error", err)
+			continue
+		}
+		anthropicProfileAgs = append(anthropicProfileAgs, profAg)
+		anthropicProfileTrs = append(anthropicProfileTrs, profTr)
+		logger.Info("Anthropic profile account configured", "account", prof.Name, "account_id", profAg.AccountID())
+	}
+	if cfg.AnthropicHasAccounts && len(anthropicProfileAgs) == 0 {
+		cfg.WithWrite(func() { cfg.AnthropicHasAccounts = false })
+	}
+
 	// Create Copilot tracker
 	var copilotTr *tracker.CopilotTracker
 	if cfg.HasProvider("copilot") {
@@ -1670,6 +1708,9 @@ func run() error {
 	if anthropicLogins != nil {
 		anthropicLogins.SetNotifier(notifier)
 	}
+	for _, profAg := range anthropicProfileAgs {
+		profAg.SetNotifier(notifier)
+	}
 	if copilotAg != nil {
 		copilotAg.SetNotifier(notifier)
 	}
@@ -1748,6 +1789,9 @@ func run() error {
 		// each poll so the dashboard toggle needs no restart; falls back to
 		// ANTHROPIC_AUTO_START_5H.
 		anthropicAg.SetAutoStartCheck(anthropicAutoStartCheck(cfg, db))
+	}
+	for _, profAg := range anthropicProfileAgs {
+		profAg.SetPollingCheck(func() bool { return isPollingEnabled("anthropic") })
 	}
 	if copilotAg != nil {
 		copilotAg.SetPollingCheck(func() bool { return isPollingEnabled("copilot") })
@@ -1912,6 +1956,13 @@ func run() error {
 			notifier.Check(notify.QuotaStatus{Provider: "anthropic", QuotaKey: quotaName, ResetOccurred: true})
 		})
 	}
+	for i, profTr := range anthropicProfileTrs {
+		accountKey := fmt.Sprint(anthropicProfileAgs[i].AccountID())
+		label := anthropicProfileAgs[i].AccountLabel()
+		profTr.SetOnReset(func(quotaName string) {
+			notifier.Check(notify.QuotaStatus{Provider: "anthropic", QuotaKey: quotaName, AccountID: accountKey, AccountLabel: label, ResetOccurred: true})
+		})
+	}
 	if copilotTr != nil {
 		copilotTr.SetOnReset(func(quotaName string) {
 			notifier.Check(notify.QuotaStatus{Provider: "copilot", QuotaKey: quotaName, ResetOccurred: true})
@@ -2061,12 +2112,15 @@ func run() error {
 	if zaiAg != nil {
 		agentMgr.RegisterFactory("zai", func() (agent.AgentRunner, error) { return zaiAg, nil })
 	}
-	if anthropicAg != nil {
-		var anthropicRunner agent.AgentRunner = anthropicAg
-		if anthropicLogins != nil {
-			anthropicRunner = &agent.AnthropicRunner{Agent: anthropicAg, Logins: anthropicLogins}
+	if anthropicAg != nil || len(anthropicProfileAgs) > 0 {
+		runner := &agent.AnthropicRunner{Logins: anthropicLogins}
+		if anthropicAg != nil {
+			runner.Agent = anthropicAg
 		}
-		agentMgr.RegisterFactory("anthropic", func() (agent.AgentRunner, error) { return anthropicRunner, nil })
+		for _, profAg := range anthropicProfileAgs {
+			runner.Profiles = append(runner.Profiles, profAg)
+		}
+		agentMgr.RegisterFactory("anthropic", func() (agent.AgentRunner, error) { return runner, nil })
 	}
 	if copilotAg != nil {
 		agentMgr.RegisterFactory("copilot", func() (agent.AgentRunner, error) { return copilotAg, nil })
@@ -2785,7 +2839,7 @@ func printBanner(cfg *config.Config, version string) {
 	if cfg.HasProvider("zai") {
 		fmt.Printf("Z.ai API Key:      %s\n", redactAPIKey(cfg.ZaiAPIKey))
 	}
-	if cfg.HasProvider("anthropic") {
+	if cfg.AnthropicToken != "" {
 		label := "Anthropic Token:   "
 		if cfg.AnthropicAutoToken {
 			label = "Anthropic (auto):  "
@@ -2886,6 +2940,7 @@ func printHelp() {
 	fmt.Println("  ZAI_BASE_URL           Z.ai base URL (default: https://api.z.ai/api)")
 	fmt.Println("  ZAI_REGION             Z.ai region: global or cn (default: global)")
 	fmt.Println("  ANTHROPIC_TOKEN         Anthropic token (auto-detected if not set)")
+	fmt.Println("  ANTHROPIC_TOKEN_<NAME>  Extra Anthropic account (optional ANTHROPIC_REFRESH_TOKEN_<NAME>)")
 	fmt.Println("  COPILOT_TOKEN           GitHub Copilot token (PAT with copilot scope)")
 	fmt.Println("  CODEX_TOKEN             Codex OAuth token (recommended; required for Codex-only)")
 	fmt.Println("  MINIMAX_API_KEY         MiniMax API key")
