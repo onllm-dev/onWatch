@@ -228,3 +228,18 @@ describe('WCAG AA gate', () => {
     expect([...roles].sort()).toEqual(['--text-body', '--text-caption', '--text-headline', '--text-label', '--text-section']);
   });
 });
+
+// A wide insights panel lays its rows out two to a line, so six rows take
+// three lines instead of spreading one value per line across the panel. The
+// switch follows the panel's own width (a container query), so narrow places
+// such as the All view keep one column. The "Show more" button spans the row.
+describe('insight rows layout', () => {
+  it('puts insight rows in two columns once the panel is wide', () => {
+    expect(rule('.insights-panel')).toMatch(/container-type:\s*inline-size/);
+    const block = css.match(/@container[^{]*\(min-width:\s*(\d+)px\)\s*\{([\s\S]*?)\n\}/);
+    expect(block, 'an @container rule for the insight rows').not.toBeNull();
+    const [, , body] = block;
+    expect(body).toMatch(/\.insights-cards\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
+    expect(body).toMatch(/\.insights-more-btn\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+  });
+});

@@ -1461,7 +1461,7 @@ button, input, select { font-family: inherit; }
   opacity: 0;
   animation: sectionEntrance 400ms ease forwards;
 }
-.insights-panel { animation-delay: 150ms; }
+.insights-panel { animation-delay: 150ms; container-type: inline-size; }
 .chart-section { animation-delay: 200ms; }
 .cycle-overview-section { animation-delay: 225ms; }
 .cycles-section { animation-delay: 250ms; }
@@ -4807,6 +4807,20 @@ body.accounts-overview-mode #sessions-section {
 .insights-more-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 @media (max-width: 480px) {
   .insights-cards .insight-card-values { flex-direction: column; align-items: flex-end; gap: 0; }
+}
+
+/* A wide panel puts the insight rows two to a line, so six rows take three
+   lines and a value sits next to its title instead of across the panel. The
+   switch follows the panel's own width, so narrow places keep one column. */
+@container (min-width: 720px) {
+  .insights-cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-6);
+    align-items: start;
+  }
+  .insights-cards .insight-card:nth-child(2) { border-top: 0; }
+  .insights-more-btn { grid-column: 1 / -1; justify-self: start; }
 }
 
 /* ═══════════════════════════════════════════
