@@ -470,3 +470,45 @@ func TestAgentManager_RegisteredProviders(t *testing.T) {
 		}
 	}
 }
+
+// An agent that has already exited is reported as exited even when the shared
+// StopAll deadline was spent waiting on a stuck one: only the stuck agent is
+// warned about.
+func TestAgentManager_StopAllWarnsOnlyAboutAgentsStillRunning(t *testing.T) {
+	prev := stopWaitTimeout
+	stopWaitTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { stopWaitTimeout = prev })
+
+	var logs bytes.Buffer
+	mgr := NewAgentManager(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	exited := make(chan struct{})
+	close(exited)
+	if mgr.waitForExit("quick", &runningAgent{done: exited}, time.Now().Add(-time.Second)) != true {
+		t.Fatal("waitForExit after the deadline = false for an agent that already exited")
+	}
+
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	mgr.RegisterFactory("stuck", func() (AgentRunner, error) {
+		return agentRunnerFunc(func(ctx context.Context) error {
+			<-ctx.Done()
+			<-release // outlives the stop timeout
+			return nil
+		}), nil
+	})
+	quick := []string{"a", "b", "c", "d", "e", "f"}
+	for _, key := range quick {
+		mgr.RegisterFactory(key, func() (AgentRunner, error) { return newManagerTestRunner(), nil })
+	}
+	for _, key := range append([]string{"stuck"}, quick...) {
+		if err := mgr.Start(key); err != nil {
+			t.Fatalf("Start %s: %v", key, err)
+		}
+	}
+	mgr.StopAll()
+
+	if got := strings.Count(logs.String(), "did not exit within the stop timeout"); got != 1 || !strings.Contains(logs.String(), "provider=stuck") {
+		t.Fatalf("want exactly one warning, for the stuck agent; logs=%q", logs.String())
+	}
+}

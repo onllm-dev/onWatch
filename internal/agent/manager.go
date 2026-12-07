@@ -173,6 +173,13 @@ func (m *AgentManager) waitForExit(key string, entry *runningAgent, deadline tim
 	if entry.done == nil {
 		return true
 	}
+	// StopAll shares one deadline, so a stuck agent can spend it all. Agents
+	// checked after that have usually exited long since: say so, not warn.
+	select {
+	case <-entry.done:
+		return true
+	default:
+	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		m.logger.Warn("agent did not exit within the stop timeout", "provider", key, "timeout", stopWaitTimeout)
