@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,9 @@ type AnthropicAccountRouter struct {
 	// (its identity file's mtime). A sample written before that belongs to the
 	// previous account and is dropped.
 	changedAt map[string]time.Time
+	// sessionDirs caches the config dir each statusline session id was found
+	// in (see sessionDirLocked).
+	sessionDirs map[string]string
 	// followDefault lets a /login in ~/.claude move the System default to the
 	// account signed in there. Off when the System default is an explicit
 	// ANTHROPIC_TOKEN, whose account a local /login does not change.
@@ -89,15 +93,16 @@ func NewAnthropicAccountRouter(st *store.Store, logger *slog.Logger) *AnthropicA
 	}
 	home, _ := os.UserHomeDir()
 	r := &AnthropicAccountRouter{
-		store:      st,
-		logger:     logger,
-		homeDir:    home,
-		identities: map[string]*claudeIdentityCache{},
-		remembered: map[string]bool{},
-		trackers:   map[int64]*tracker.AnthropicTracker{},
-		lastMtime:  map[int64]time.Time{},
-		reorder:    statuslineStalenessDefault,
-		changedAt:  map[string]time.Time{},
+		store:       st,
+		logger:      logger,
+		homeDir:     home,
+		identities:  map[string]*claudeIdentityCache{},
+		remembered:  map[string]bool{},
+		trackers:    map[int64]*tracker.AnthropicTracker{},
+		lastMtime:   map[int64]time.Time{},
+		reorder:     statuslineStalenessDefault,
+		changedAt:   map[string]time.Time{},
+		sessionDirs: map[string]string{},
 
 		followDefault: true,
 	}
@@ -313,14 +318,25 @@ func (c claudeIdentity) isLogin() bool {
 // is the System default account. It returns errUnattributable when the
 // sample's login cannot be determined; the caller must skip that sample.
 func (r *AnthropicAccountRouter) Resolve(transcriptPath string) (int64, bool, error) {
-	return r.ResolveSample(transcriptPath, time.Time{})
+	return r.ResolveSample(statuslineOrigin{TranscriptPath: transcriptPath}, time.Time{})
 }
 
-// ResolveSample is Resolve for a sample written at writtenAt (the statusline
-// file's mtime). A sample written before its config dir was signed in to
-// another account is the previous account's and returns errUnattributable.
-// A zero writtenAt skips that check.
-func (r *AnthropicAccountRouter) ResolveSample(transcriptPath string, writtenAt time.Time) (int64, bool, error) {
+// ResolveSample returns the account of a sample written at writtenAt (the
+// statusline file's mtime) by the session origin describes. The config dir is
+// found, in order, by:
+//
+//   - the session id, listed in <dir>/sessions while the session runs. It is
+//     right even when a profile shares ~/.claude/projects through a symlink
+//     (orca does), so its transcript paths point into ~/.claude;
+//   - the transcript path, unless it points into ~/.claude while a known
+//     login shares that projects dir: then either login could have written
+//     it, and the sample is unattributable;
+//   - neither: the System default, but only while it is the only login known.
+//
+// A sample written before its config dir was signed in to another account is
+// the previous account's and is unattributable too. A zero writtenAt skips
+// that check.
+func (r *AnthropicAccountRouter) ResolveSample(origin statuslineOrigin, writtenAt time.Time) (int64, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.defaultDir == "" {
@@ -329,13 +345,25 @@ func (r *AnthropicAccountRouter) ResolveSample(transcriptPath string, writtenAt 
 
 	def, defKnown := r.syncDefaultLocked()
 	defaultID := r.store.AnthropicDefaultAccountID()
-	dir := r.defaultDir
-	if transcriptPath != "" {
+	known := r.knownDirsLocked()
+	dir, bySession := r.sessionDirLocked(origin.SessionID, known)
+	switch {
+	case bySession:
+	case origin.TranscriptPath != "":
 		var ok bool
-		if dir, ok = claudeConfigDirFromTranscript(transcriptPath); !ok {
+		if dir, ok = claudeConfigDirFromTranscript(origin.TranscriptPath); !ok {
 			// A removed profile dir or a path outside any config dir.
 			return 0, false, errUnattributable
 		}
+		if dir == r.defaultDir && r.sharesDefaultProjectsLocked(known) {
+			return 0, false, errUnattributable
+		}
+	case len(known) > 0:
+		// No transcript path and no known session: any login could have
+		// written it.
+		return 0, false, errUnattributable
+	default:
+		dir = r.defaultDir
 	}
 	if dir != r.defaultDir {
 		// Read the dir's login now, so a /login there is noticed before
@@ -345,12 +373,113 @@ func (r *AnthropicAccountRouter) ResolveSample(transcriptPath string, writtenAt 
 	if !writtenAt.IsZero() && writtenAt.Before(r.changedAt[dir]) {
 		return 0, false, errUnattributable
 	}
-	if transcriptPath == "" {
-		// A payload without transcript_path predates multi-account; such
-		// hooks only ever reported the System default.
-		return defaultID, true, nil
-	}
 	return r.resolveDirLocked(dir, def, defKnown, defaultID)
+}
+
+// knownDirsLocked lists the config dirs other than ~/.claude that onWatch
+// knows (remembered from earlier samples or configured), canonical and
+// existing.
+func (r *AnthropicAccountRouter) knownDirsLocked() []string {
+	stored, err := r.store.AnthropicConfigDirs()
+	if err != nil {
+		r.logger.Warn("Failed to read remembered Claude config dirs", "error", err)
+	}
+	seen := map[string]bool{}
+	var dirs []string
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		dir = canonicalDir(dir)
+		if dir == r.defaultDir || seen[dir] {
+			return
+		}
+		seen[dir] = true
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, d := range stored {
+		add(d)
+	}
+	for d := range r.remembered {
+		add(d)
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
+// sessionFileMaxBytes caps a <dir>/sessions/<pid>.json read.
+const sessionFileMaxBytes = 64 << 10
+
+// sessionDirLocked finds the config dir whose sessions dir lists sessionID,
+// among ~/.claude and the known dirs. Only regular *.json session records are
+// read, through a bounded reader: never a symlink, and never the *.key files
+// beside them, which hold a peer token. A found session is cached.
+func (r *AnthropicAccountRouter) sessionDirLocked(sessionID string, known []string) (string, bool) {
+	if sessionID == "" {
+		return "", false
+	}
+	if dir, ok := r.sessionDirs[sessionID]; ok {
+		if _, err := os.Stat(dir); err == nil {
+			return dir, true
+		}
+		delete(r.sessionDirs, sessionID)
+	}
+	for _, dir := range append([]string{r.defaultDir}, known...) {
+		matches, _ := filepath.Glob(filepath.Join(dir, "sessions", "*.json"))
+		for _, path := range matches {
+			if readSessionID(path) == sessionID {
+				if len(r.sessionDirs) >= maxCachedSessions {
+					r.sessionDirs = map[string]string{}
+				}
+				r.sessionDirs[sessionID] = dir
+				return dir, true
+			}
+		}
+	}
+	return "", false
+}
+
+// maxCachedSessions bounds the session id -> config dir cache.
+const maxCachedSessions = 256
+
+// readSessionID returns the sessionId of one session record, "" when the file
+// is not a regular file, is larger than sessionFileMaxBytes, or does not parse.
+func readSessionID(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, sessionFileMaxBytes+1))
+	if err != nil || len(data) > sessionFileMaxBytes {
+		return ""
+	}
+	var rec struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(data, &rec) != nil {
+		return ""
+	}
+	return rec.SessionID
+}
+
+// sharesDefaultProjectsLocked reports whether a known config dir's projects
+// dir is ~/.claude/projects (a symlink, as orca sets up), so a transcript
+// path under ~/.claude does not tell the logins apart.
+func (r *AnthropicAccountRouter) sharesDefaultProjectsLocked(known []string) bool {
+	defaultProjects := canonicalDir(filepath.Join(r.defaultDir, "projects"))
+	for _, dir := range known {
+		if canonicalDir(filepath.Join(dir, "projects")) == defaultProjects {
+			return true
+		}
+	}
+	return false
 }
 
 // SyncDefault records who is signed in to ~/.claude now. After a /login to

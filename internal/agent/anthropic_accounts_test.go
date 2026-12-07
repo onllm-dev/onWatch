@@ -117,10 +117,11 @@ func TestAnthropicAccountRouterResolve(t *testing.T) {
 	if err != nil || isDefault || dirID == maxID || dirID == defaultID {
 		t.Errorf("profile without oauthAccount = %d, %v, %v; want its own account", dirID, isDefault, err)
 	}
-	// No transcript_path at all: a payload from before multi-account, which
-	// only ever described the System default.
-	if id, isDefault, _ := r.Resolve(""); !isDefault || id != defaultID {
-		t.Errorf("payload without transcript = %d, %v; want the default account", id, isDefault)
+	// No transcript_path and no session: with other logins known it could be
+	// any of them, so it is dropped (a single login keeps it, see
+	// TestAnthropicAccountRouter_BareSampleNeedsASingleLogin).
+	if id, _, err := r.Resolve(""); !errors.Is(err, errUnattributable) {
+		t.Errorf("payload without transcript = %d, %v; want it dropped", id, err)
 	}
 	// A transcript under a removed profile dir cannot be placed: never the
 	// default, never a guess.

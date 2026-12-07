@@ -215,6 +215,17 @@ type statuslinePayload struct {
 	// TranscriptPath lives under the session's config dir, which names the
 	// Claude login the rate limits belong to.
 	TranscriptPath string `json:"transcript_path"`
+	// SessionID is listed in <config dir>/sessions/<pid>.json while the
+	// session runs, which names the login even when a profile shares
+	// ~/.claude/projects through a symlink.
+	SessionID string `json:"session_id"`
+}
+
+// statuslineOrigin is what a statusline sample says about the session that
+// wrote it.
+type statuslineOrigin struct {
+	TranscriptPath string
+	SessionID      string
 }
 
 // statuslineMaxBytes caps a statusline file read. Real payloads are a few KB.
@@ -229,29 +240,29 @@ func readStatuslineData(path string) (*StatuslineRateLimits, error) {
 
 // readStatuslineSample is readStatuslineData plus the session's transcript
 // path, used to attribute the sample to a Claude login.
-func readStatuslineSample(path string) (*StatuslineRateLimits, string, error) {
+func readStatuslineSample(path string) (*StatuslineRateLimits, statuslineOrigin, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, "", nil
+			return nil, statuslineOrigin{}, nil
 		}
-		return nil, "", fmt.Errorf("read statusline file: %w", err)
+		return nil, statuslineOrigin{}, fmt.Errorf("read statusline file: %w", err)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, statuslineMaxBytes))
 	f.Close()
 	if err != nil {
-		return nil, "", fmt.Errorf("read statusline file: %w", err)
+		return nil, statuslineOrigin{}, fmt.Errorf("read statusline file: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, "", nil
+		return nil, statuslineOrigin{}, nil
 	}
 
 	var payload statuslinePayload
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil, "", fmt.Errorf("parse statusline JSON: %w", err)
+		return nil, statuslineOrigin{}, fmt.Errorf("parse statusline JSON: %w", err)
 	}
 
-	return &payload.RateLimits, payload.TranscriptPath, nil
+	return &payload.RateLimits, statuslineOrigin{TranscriptPath: payload.TranscriptPath, SessionID: payload.SessionID}, nil
 }
 
 // isStatuslineFresh returns true if the statusline file exists and was modified

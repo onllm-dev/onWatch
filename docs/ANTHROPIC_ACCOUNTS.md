@@ -16,8 +16,12 @@ Switching logins does not mix their data:
 
 - The onWatch statusline hook runs in every Claude Code session. Each sample is
   stored under the login whose config dir wrote it, identified by the
-  `oauthAccount` in that dir's `.claude.json`. A sample whose login cannot be
-  identified is dropped, never stored under a guessed account.
+  `oauthAccount` in that dir's `.claude.json`. onWatch finds that dir from the
+  session record Claude Code keeps in `<dir>/sessions/`, and otherwise from the
+  transcript path. A sample whose login cannot be identified is dropped, never
+  stored under a guessed account. This includes a sample whose transcript is
+  under `~/.claude` while another login shares `~/.claude/projects` through a
+  symlink, as orca profiles do.
 - With `ANTHROPIC_SOURCE=auto` (the default), onWatch also polls the usage API
   for each other login every 5 minutes. That picks up quotas the statusline
   does not carry, such as Weekly Fable on a Max plan.

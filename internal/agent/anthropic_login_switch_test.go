@@ -120,16 +120,16 @@ func TestAnthropicAccountRouter_DropsSamplesFromBeforeASwitch(t *testing.T) {
 	}
 	defer st.Close()
 	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if _, _, err := r.ResolveSample(logins.defaultTranscript(), time.Now()); err != nil {
+	if _, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	switchAt := time.Now().Add(time.Minute)
 	switchClaudeLogin(t, logins.home, "uuid-b", "Bob", "default_claude_max_5x", switchAt)
 
-	if id, _, err := r.ResolveSample(logins.defaultTranscript(), switchAt.Add(-30*time.Second)); err == nil {
+	if id, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, switchAt.Add(-30*time.Second)); err == nil {
 		t.Fatalf("sample from before the switch went to account %d, want it dropped", id)
 	}
-	b, isDefault, err := r.ResolveSample(logins.defaultTranscript(), switchAt.Add(time.Second))
+	b, isDefault, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, switchAt.Add(time.Second))
 	if err != nil || !isDefault || b != st.AnthropicDefaultAccountID() {
 		t.Fatalf("sample after the switch = %d, %v, %v; want the new default", b, isDefault, err)
 	}
@@ -211,7 +211,7 @@ func TestAnthropicAccountRouter_DropsStaleSampleAfterSwitchInOtherDir(t *testing
 	}
 	defer st.Close()
 	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if _, _, err := r.ResolveSample(transcript, time.Now()); err != nil {
+	if _, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: transcript}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	switchAt := time.Now().Add(time.Minute)
@@ -220,7 +220,7 @@ func TestAnthropicAccountRouter_DropsStaleSampleAfterSwitchInOtherDir(t *testing
 	if err := os.Chtimes(path, switchAt, switchAt); err != nil {
 		t.Fatal(err)
 	}
-	if id, _, err := r.ResolveSample(transcript, switchAt.Add(-10*time.Second)); err == nil {
+	if id, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: transcript}, switchAt.Add(-10*time.Second)); err == nil {
 		t.Fatalf("pre-switch sample went to account %d, want it dropped", id)
 	}
 }
@@ -242,10 +242,10 @@ func TestAnthropicAccountRouter_DropsSampleOlderThanIdentityAfterRestart(t *test
 	}
 	defer st.Close()
 	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if id, _, err := r.ResolveSample(transcript, loginAt.Add(-10*time.Second)); err == nil {
+	if id, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: transcript}, loginAt.Add(-10*time.Second)); err == nil {
 		t.Fatalf("sample older than the login went to account %d, want it dropped", id)
 	}
-	if _, _, err := r.ResolveSample(transcript, time.Now()); err != nil {
+	if _, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: transcript}, time.Now()); err != nil {
 		t.Fatalf("fresh sample: %v", err)
 	}
 }
@@ -267,7 +267,7 @@ func TestAnthropicAccountRouter_FixedDefaultSplitsALaterLocalLogin(t *testing.T)
 		t.Fatalf("first sample = %d, %v, %v; want the default %d", id, isDefault, err, def)
 	}
 	switchClaudeLogin(t, logins.home, "uuid-b", "Bob", "default_claude_max_5x", time.Now().Add(time.Minute))
-	id, isDefault, err := r.ResolveSample(logins.defaultTranscript(), time.Now().Add(2*time.Minute))
+	id, isDefault, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, time.Now().Add(2*time.Minute))
 	if err != nil || isDefault || id == def {
 		t.Fatalf("B's sample = %d, default %v, err %v; want B's own account, not the token's %d", id, isDefault, err, def)
 	}
@@ -351,7 +351,7 @@ func TestAnthropicAccountRouter_RestartKeepsDefaultSamplesWithoutASwitch(t *test
 		t.Fatal(err)
 	}
 	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	id, isDefault, err := r.ResolveSample(logins.defaultTranscript(), touched.Add(-time.Minute))
+	id, isDefault, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, touched.Add(-time.Minute))
 	if err != nil || !isDefault || id != st.AnthropicDefaultAccountID() {
 		t.Fatalf("sample = %d, %v, %v; want the System default kept after a plain restart", id, isDefault, err)
 	}
@@ -374,7 +374,7 @@ func TestAnthropicAccountRouter_RestartDropsSamplesFromBeforeASwitchWhileStopped
 		t.Fatal(err)
 	}
 	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if id, _, err := r.ResolveSample(logins.defaultTranscript(), switchedAt.Add(-time.Minute)); err == nil {
+	if id, _, err := r.ResolveSample(statuslineOrigin{TranscriptPath: logins.defaultTranscript()}, switchedAt.Add(-time.Minute)); err == nil {
 		t.Fatalf("pre-switch sample went to account %d, want it dropped", id)
 	}
 }

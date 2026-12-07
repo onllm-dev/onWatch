@@ -370,12 +370,12 @@ func (a *AnthropicAgent) SetAccountRouter(r *AnthropicAccountRouter) {
 // was handled here, so the caller must not treat it as the default's: either
 // it was stored under another login, or its login could not be determined and
 // it was skipped. Only a System default sample returns false.
-func (a *AnthropicAgent) recordOtherAccountSample(rl *StatuslineRateLimits, transcript string, now time.Time) bool {
+func (a *AnthropicAgent) recordOtherAccountSample(rl *StatuslineRateLimits, origin statuslineOrigin, now time.Time) bool {
 	if a.accounts == nil {
 		return false
 	}
 	rawMtime, _ := readStatuslineMtime(a.statuslinePath)
-	accountID, isDefault, err := a.accounts.ResolveSample(transcript, rawMtime)
+	accountID, isDefault, err := a.accounts.ResolveSample(origin, rawMtime)
 	if err != nil {
 		// Storing it as the default's could put another login's usage in the
 		// default's history, so the sample is dropped.
@@ -964,12 +964,12 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 	// output file. If fresh and valid, use it and skip the rate-limited OAuth usage API.
 	// Falls back to API polling if data is stale, missing, corrupt, or out of range.
 	if a.statuslinePath != "" && isStatuslineFresh(a.statuslinePath, a.statuslineStaleness) {
-		rl, transcript, err := readStatuslineSample(a.statuslinePath)
+		rl, origin, err := readStatuslineSample(a.statuslinePath)
 		if err != nil {
 			a.logger.Info("Statusline read error, falling back to API polling", "error", err)
 		} else if !isValidStatuslineData(rl) {
 			a.logger.Warn("Statusline data invalid, falling back to API polling")
-		} else if now := time.Now().UTC(); a.recordOtherAccountSample(rl, transcript, now) {
+		} else if now := time.Now().UTC(); a.recordOtherAccountSample(rl, origin, now) {
 			// The fresh sample is another Claude login's (stored under that
 			// account) or an unidentified one's (skipped). It says nothing
 			// about the System default account,
