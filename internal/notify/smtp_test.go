@@ -1059,3 +1059,35 @@ func splitHostPort(t *testing.T, addr string) (string, int) {
 	fmt.Sscanf(portStr, "%d", &port)
 	return host, port
 }
+
+// Mail goes out from the provider poll loops: a server that accepts the
+// connection and then never answers must not hold the poll, or a shutdown,
+// for longer than the session timeout.
+func TestSMTPMailer_Send_BoundedWhenServerGoesQuiet(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	defer close(release)
+	addr, ln := mockSMTPServer(t, func(conn net.Conn) {
+		defer conn.Close()
+		<-release // accept, then never send the greeting
+	})
+	defer ln.Close()
+
+	host, port := splitHostPort(t, addr)
+	mailer := NewSMTPMailer(SMTPConfig{
+		Host: host, Port: port, Protocol: "none",
+		FromAddr: "sender@test.com", ToAddrs: []string{"recipient@test.com"},
+	}, slog.Default())
+	mailer.sessionTimeout = 200 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() { done <- mailer.Send("Subject", "Body") }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Send to a silent server succeeded, want a timeout error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Send to a silent server did not return within the session timeout")
+	}
+}

@@ -19,6 +19,13 @@ import (
 // which a strict server rejects with "500 5.5.2 Line too long".
 const maxSMTPCredentialBytes = 2048
 
+// smtpSessionTimeout bounds one SMTP exchange, from the first dial (fallback
+// dials included) to QUIT. Mail is sent from the provider poll loops, so a
+// server that accepts the connection and then goes quiet would otherwise hold
+// that poll loop forever. It caps the stall; it does not make a send
+// cancellable, so a shutdown during a slow send still waits for it.
+const smtpSessionTimeout = 30 * time.Second
+
 // SMTPConfig holds SMTP connection settings.
 type SMTPConfig struct {
 	Host     string   // SMTP server hostname
@@ -37,6 +44,14 @@ type SMTPMailer struct {
 	logger *slog.Logger
 	// tlsConfig is a test hook for injecting trusted roots.
 	tlsConfig *tls.Config
+	// sessionTimeout overrides smtpSessionTimeout in tests.
+	sessionTimeout time.Duration
+}
+
+// startSession puts the rest of the exchange on conn under the session
+// deadline that connect gave the dialer.
+func startSession(conn net.Conn, dialer *net.Dialer) {
+	_ = conn.SetDeadline(dialer.Deadline)
 }
 
 // NewSMTPMailer creates a new SMTP mailer with the given config.
@@ -230,7 +245,11 @@ func (m *SMTPMailer) TestConnectionDiag() TestConnectionResult {
 // connect establishes an SMTP connection using the configured protocol.
 func (m *SMTPMailer) connect() (*smtp.Client, bool, error) {
 	addr := net.JoinHostPort(m.config.Host, fmt.Sprintf("%d", m.config.Port))
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	timeout := m.sessionTimeout
+	if timeout <= 0 {
+		timeout = smtpSessionTimeout
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Deadline: time.Now().Add(timeout)}
 
 	switch normalizedSMTPProtocol(m.config.Protocol) {
 	case "auto":
@@ -301,6 +320,7 @@ func (m *SMTPMailer) connectTLS(addr string, dialer *net.Dialer) (*smtp.Client, 
 	if err != nil {
 		return nil, false, err
 	}
+	startSession(tlsConn, dialer)
 	client, err := smtp.NewClient(tlsConn, m.config.Host)
 	if err != nil {
 		tlsConn.Close()
@@ -315,6 +335,7 @@ func (m *SMTPMailer) connectSTARTTLS(addr string, dialer *net.Dialer) (*smtp.Cli
 	if err != nil {
 		return nil, false, fmt.Errorf("dial: %w", err)
 	}
+	startSession(conn, dialer)
 	client, err := smtp.NewClient(conn, m.config.Host)
 	if err != nil {
 		conn.Close()
@@ -353,6 +374,7 @@ func (m *SMTPMailer) connectPlain(addr string, dialer *net.Dialer) (*smtp.Client
 	if err != nil {
 		return nil, false, fmt.Errorf("dial: %w", err)
 	}
+	startSession(conn, dialer)
 	client, err := smtp.NewClient(conn, m.config.Host)
 	if err != nil {
 		conn.Close()
