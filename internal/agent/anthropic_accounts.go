@@ -177,15 +177,30 @@ func (r *AnthropicAccountRouter) identity(dir string) (claudeIdentity, bool) {
 		}
 		return claudeIdentity{}, false
 	}
-	if cached == nil || cached.identity.ExternalID != id.ExternalID {
-		// Another account (not just a new label, a plan change), or the
-		// first look since onWatch started, when an earlier /login cannot
-		// be ruled out: samples written before this file belong to whoever
-		// was signed in then.
+	switch {
+	case cached != nil && cached.identity.ExternalID != id.ExternalID:
+		// Another account (not just a new label, a plan change): samples
+		// written before this file belong to whoever was signed in then.
+		r.changedAt[dir] = info.ModTime()
+	case cached == nil && (dir != r.defaultDir || r.defaultLoginChangedWhileStopped(id)):
+		// First look since onWatch started. For another config dir a /login
+		// while onWatch was stopped cannot be ruled out. ~/.claude.json is
+		// rewritten by Claude Code all the time, so for ~/.claude its mtime
+		// only counts when the login differs from the one recorded.
 		r.changedAt[dir] = info.ModTime()
 	}
 	r.identities[dir] = &claudeIdentityCache{mtime: info.ModTime(), size: info.Size(), identity: id}
 	return id, true
+}
+
+// defaultLoginChangedWhileStopped reports whether ~/.claude is signed in to an
+// account other than the one the System default recorded.
+func (r *AnthropicAccountRouter) defaultLoginChangedWhileStopped(id claudeIdentity) bool {
+	if !id.isLogin() {
+		return false
+	}
+	ext, err := r.store.AnthropicAccountExternalID(r.store.AnthropicDefaultAccountID())
+	return err == nil && ext != "" && ext != id.ExternalID
 }
 
 // SetFollowDefaultLogin controls whether a /login in ~/.claude moves the

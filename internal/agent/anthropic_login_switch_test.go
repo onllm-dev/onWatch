@@ -332,3 +332,49 @@ func TestAnthropicAgent_OwnRefreshDoesNotEndTheWait(t *testing.T) {
 		t.Fatalf("awaiting=%v from=%q last=%q; an own refresh must keep waiting", ag.awaitingToken, ag.switchedFromToken, ag.lastToken)
 	}
 }
+
+// A normal restart with one login: ~/.claude.json is rewritten by Claude Code
+// all the time, so its mtime is no switch boundary. A sample older than it is
+// still the System default's when the login there is the one recorded.
+func TestAnthropicAccountRouter_RestartKeepsDefaultSamplesWithoutASwitch(t *testing.T) {
+	logins := newClaudeLogins(t, "uuid-a")
+	st, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.EnsureAnthropicAccount("uuid-a", "Ann (Pro)", true); err != nil {
+		t.Fatal(err)
+	}
+	touched := time.Now()
+	if err := os.Chtimes(filepath.Join(logins.home, ".claude.json"), touched, touched); err != nil {
+		t.Fatal(err)
+	}
+	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	id, isDefault, err := r.ResolveSample(logins.defaultTranscript(), touched.Add(-time.Minute))
+	if err != nil || !isDefault || id != st.AnthropicDefaultAccountID() {
+		t.Fatalf("sample = %d, %v, %v; want the System default kept after a plain restart", id, isDefault, err)
+	}
+}
+
+// A /login made while onWatch was stopped is a switch: a sample older than it
+// is the previous account's and is dropped.
+func TestAnthropicAccountRouter_RestartDropsSamplesFromBeforeASwitchWhileStopped(t *testing.T) {
+	logins := newClaudeLogins(t, "uuid-b")
+	st, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.EnsureAnthropicAccount("uuid-a", "Ann (Pro)", true); err != nil {
+		t.Fatal(err)
+	}
+	switchedAt := time.Now()
+	if err := os.Chtimes(filepath.Join(logins.home, ".claude.json"), switchedAt, switchedAt); err != nil {
+		t.Fatal(err)
+	}
+	r := NewAnthropicAccountRouter(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if id, _, err := r.ResolveSample(logins.defaultTranscript(), switchedAt.Add(-time.Minute)); err == nil {
+		t.Fatalf("pre-switch sample went to account %d, want it dropped", id)
+	}
+}
