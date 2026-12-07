@@ -31,6 +31,7 @@ const {
   renderCyclesTable,
   renderGrokQuotaCards,
   renderInsightCards,
+  renderInsightsRangePills,
   renderKimiQuotaCards,
   renderMiniMaxQuotaCards,
   renderOpenCodeQuotaCards,
@@ -254,6 +255,32 @@ describe('insight cards', () => {
     renderInsightCards(el, many(6));
     expect(el.querySelector('.insights-more-btn')).toBeNull();
     expect(visible(el)).toHaveLength(6);
+  });
+});
+
+describe('insights range buttons', () => {
+  function insightsHeader() {
+    const panel = document.createElement('section');
+    panel.className = 'insights-panel';
+    panel.innerHTML = '<div class="section-header"></div>';
+    document.body.append(panel);
+    return panel.querySelector('.section-header');
+  }
+  const selector = (header) => header.querySelector('.insights-range-selector');
+
+  // Only these providers' insights depend on the range; elsewhere the buttons
+  // would change nothing.
+  it('shows the 1d/7d/30d buttons only where the range changes the insights', () => {
+    const header = insightsHeader();
+    for (const provider of ['synthetic', 'copilot', 'antigravity', 'minimax']) {
+      renderInsightsRangePills(provider);
+      expect(selector(header).hidden, provider).toBe(false);
+    }
+    for (const provider of ['anthropic', 'codex', 'zai', 'cursor', 'opencode']) {
+      renderInsightsRangePills(provider);
+      expect(selector(header).hidden, provider).toBe(true);
+    }
+    expect(header.querySelectorAll('.insights-range-selector')).toHaveLength(1);
   });
 });
 

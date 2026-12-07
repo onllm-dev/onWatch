@@ -1850,6 +1850,7 @@ button, input, select { font-family: inherit; }
   padding: 3px;
   border-radius: var(--radius-sm);
 }
+.range-selector[hidden] { display: none; }
 
 .range-btn {
   padding: 6px 14px;

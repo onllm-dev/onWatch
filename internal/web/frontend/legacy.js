@@ -284,6 +284,7 @@ Object.assign(globalThis, {
   renderCodexQuotaCardsForAccount,
   renderGrokQuotaCards,
   renderInsightCards,
+  renderInsightsRangePills,
   renderKimiQuotaCards,
   renderMiniMaxQuotaCards,
   renderOpenCodeQuotaCards,
@@ -6470,7 +6471,7 @@ async function fetchDeepInsights() {
 
   // Render range selector pills in the insights header (once)
   if (provider !== 'both') {
-    renderInsightsRangePills();
+    renderInsightsRangePills(provider);
   }
 
   try {
@@ -6678,11 +6679,23 @@ function renderAPIIntegrationsInsights() {
   `).join('');
 }
 
-function renderInsightsRangePills() {
+// Providers whose insights read history over the chosen range. Every other
+// provider's insights describe the current cycle only, so the 1d/7d/30d
+// buttons would change nothing there and are hidden. Keep in step with the
+// insight builders in handlers.go that use rangeDur.
+const INSIGHTS_RANGE_PROVIDERS = new Set(['synthetic', 'copilot', 'antigravity', 'minimax']);
+
+function renderInsightsRangePills(provider) {
   const header = document.querySelector('.insights-panel .section-header');
-  if (!header || header.querySelector('.insights-range-selector')) return;
+  if (!header) return;
+  const existing = header.querySelector('.insights-range-selector');
+  if (existing) {
+    existing.hidden = !INSIGHTS_RANGE_PROVIDERS.has(provider);
+    return;
+  }
 
   const selector = document.createElement('div');
+  selector.hidden = !INSIGHTS_RANGE_PROVIDERS.has(provider);
   selector.className = 'range-selector insights-range-selector';
   selector.setAttribute('role', 'group');
   selector.setAttribute('aria-label', 'Insights time range');

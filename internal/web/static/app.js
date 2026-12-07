@@ -252,6 +252,7 @@
     renderCodexQuotaCardsForAccount,
     renderGrokQuotaCards,
     renderInsightCards,
+    renderInsightsRangePills,
     renderKimiQuotaCards,
     renderMiniMaxQuotaCards,
     renderOpenCodeQuotaCards
@@ -5630,7 +5631,7 @@
     const cardsEl = document.getElementById("insights-cards");
     if (provider !== "both" && !cardsEl) return;
     if (provider !== "both") {
-      renderInsightsRangePills();
+      renderInsightsRangePills(provider);
     }
     try {
       const res = await authFetch(`${API_BASE}/api/insights?${providerParam()}&range=${requestRange}`);
@@ -5810,10 +5811,17 @@
     </div>
   `).join("");
   }
-  function renderInsightsRangePills() {
+  var INSIGHTS_RANGE_PROVIDERS = /* @__PURE__ */ new Set(["synthetic", "copilot", "antigravity", "minimax"]);
+  function renderInsightsRangePills(provider) {
     const header = document.querySelector(".insights-panel .section-header");
-    if (!header || header.querySelector(".insights-range-selector")) return;
+    if (!header) return;
+    const existing = header.querySelector(".insights-range-selector");
+    if (existing) {
+      existing.hidden = !INSIGHTS_RANGE_PROVIDERS.has(provider);
+      return;
+    }
     const selector = document.createElement("div");
+    selector.hidden = !INSIGHTS_RANGE_PROVIDERS.has(provider);
     selector.className = "range-selector insights-range-selector";
     selector.setAttribute("role", "group");
     selector.setAttribute("aria-label", "Insights time range");
