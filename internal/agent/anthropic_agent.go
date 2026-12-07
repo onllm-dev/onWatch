@@ -165,6 +165,11 @@ type AnthropicAgent struct {
 	// the token before the identity file, so a reading made with a token
 	// younger than anthropicLoginSwitchGrace is not stored.
 	externalTokenAt time.Time
+	// storedToken is the token of the last reading stored. After a switch,
+	// readings wait until the token differs from it: the last token known
+	// to be the previous account's (lastToken may already be the new one's,
+	// when a /login wrote the token before the identity file).
+	storedToken string
 
 	// credsWriter persists a rotated OAuth pair. nil writes Claude Code's
 	// credentials (api.WriteAnthropicCredentials); a profile account writes
@@ -978,9 +983,9 @@ func (a *AnthropicAgent) syncDefaultLogin() bool {
 		}
 		a.lastAPIPoll = time.Time{}
 		a.lastAPIPollRead = false
-		if a.tokenRefresh != nil && a.lastToken != "" {
+		if a.tokenRefresh != nil && a.storedToken != "" {
 			a.awaitingToken = true
-			a.switchedFromToken = a.lastToken
+			a.switchedFromToken = a.storedToken
 		}
 		a.forgetAlertState()
 	}
@@ -1512,6 +1517,7 @@ processResponse:
 		a.logger.Error("Failed to insert Anthropic snapshot", "error", err)
 		return
 	}
+	a.storedToken = a.lastToken
 
 	// Process with tracker (log error but don't stop)
 	if a.tracker != nil {

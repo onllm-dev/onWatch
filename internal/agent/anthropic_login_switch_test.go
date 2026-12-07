@@ -457,3 +457,40 @@ func TestAnthropicAgent_HoldsANewStoredTokenForTheGrace(t *testing.T) {
 		t.Fatalf("after the grace the reading was not stored (%d snapshots)", count())
 	}
 }
+
+// Token first, then identity: B's token appears while ~/.claude still names
+// A, then the identity follows. B's readings are stored under B once its
+// token has stood for the grace, not held until some later refresh.
+func TestAnthropicAgent_TokenFirstLoginIsNotStarved(t *testing.T) {
+	logins := newClaudeLogins(t, "uuid-a")
+	usage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(anthropicResponse(40, 1)))
+	}))
+	defer usage.Close()
+	st, err := store.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := api.NewAnthropicClient("tok-a", logger, api.WithAnthropicBaseURL(usage.URL+"/api/oauth/usage"))
+	ag := NewAnthropicAgent(client, st, tracker.NewAnthropicTracker(st, logger), time.Minute, logger, nil)
+	ag.SetAccountRouter(NewAnthropicAccountRouter(st, logger))
+	var token atomic.Value
+	token.Store("tok-a")
+	ag.SetTokenRefresh(func() string { return token.Load().(string) })
+
+	ag.poll(context.Background()) // A, stored
+	token.Store("tok-b")          // B's token first
+	ag.poll(context.Background()) // held: the token is new
+	switchClaudeLogin(t, logins.home, "uuid-b", "Bob", "default_claude_max_5x", time.Now().Add(time.Minute))
+	ag.poll(context.Background()) // the switch is recorded
+	ag.externalTokenAt = time.Now().Add(-anthropicLoginSwitchGrace - time.Second)
+	ag.poll(context.Background())
+
+	b := st.AnthropicDefaultAccountID()
+	if points, _ := st.QueryAnthropicUtilizationSeriesForAccount(b, "five_hour", time.Now().Add(-time.Hour)); len(points) == 0 {
+		t.Fatal("B got no readings: waiting for a token other than its own")
+	}
+}

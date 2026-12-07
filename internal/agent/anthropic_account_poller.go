@@ -46,21 +46,21 @@ type anthropicLoginPollState struct {
 	rateLimits int    // consecutive 429s
 	badToken   string // a token the API rejected; skipped until the stored one changes
 
-	// account and token are what the dir held at the last stored poll. A
-	// /login there to another account rewrites the identity file and the
-	// token, in either order:
+	// token is the token of the last stored poll. A /login in the dir to
+	// another account rewrites the identity file and the token, in either
+	// order:
 	//   - identity first: until the token changes too (fromToken is the old
 	//     one), a response would be the previous account's;
 	//   - token first: a new token under an unchanged identity can be the
 	//     next account's, or just Claude Code refreshing it. It is used only
 	//     once it has stood for anthropicLoginSwitchGrace (seenToken first
 	//     appeared at changedAt) with the identity unchanged.
-	account   int64
 	token     string
 	awaiting  bool
 	fromToken string
 	seenToken string
 	changedAt time.Time
+	observed  int64 // the account the dir was signed in to at the last poll
 }
 
 // anthropicLoginSwitchGrace is how long a new token must stand, with the
@@ -213,9 +213,16 @@ func (p *AnthropicAccountPoller) pollDir(ctx context.Context, dir string, st *an
 		next = now.Add(p.credsRetry)
 		return
 	}
-	if st.account != 0 && st.account != accountID && !st.awaiting {
-		st.awaiting, st.fromToken = true, st.token
+	if st.observed != 0 && st.observed != accountID {
+		// Signed in to another account since the last poll: wait for a token
+		// other than the last stored one, and count the grace from the new
+		// login, not from a token first seen under the previous one.
+		if st.token != "" {
+			st.awaiting, st.fromToken = true, st.token
+		}
+		st.seenToken, st.changedAt = "", time.Time{}
 	}
+	st.observed = accountID
 	if st.awaiting {
 		if creds.AccessToken == st.fromToken {
 			p.logger.Debug("Claude login changed; waiting for its new token", "account", accountID)
@@ -277,7 +284,7 @@ func (p *AnthropicAccountPoller) pollDir(ctx context.Context, dir string, st *an
 		p.logger.Error("Failed to store a usage API snapshot for a Claude login", "account", accountID, "error", err)
 		return
 	}
-	st.account, st.token, st.seenToken = accountID, creds.AccessToken, ""
+	st.token, st.seenToken = creds.AccessToken, ""
 	p.logger.Info("Anthropic poll complete", "source", "api", "account", accountID, "quota_count", len(snapshot.Quotas))
 	if p.notifier != nil {
 		label := p.router.DirLabel(dir)

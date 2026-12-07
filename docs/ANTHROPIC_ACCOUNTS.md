@@ -71,8 +71,10 @@ Right after a switch onWatch errs on the side of dropping data. It drops a
 statusline sample written before the switch, and a usage reading taken while
 Claude Code is still writing the new login. A new token is used for usage
 readings only after it has stood for about two minutes with the login
-unchanged, since `/login` can write the token before the login. The next
-sample or poll fills the gap. The same applies to a `/login` inside any
+unchanged, since `/login` can write the token before the login. This is a
+best effort: a login written more than two minutes after its token could
+still be filed under the previous account. The next sample or poll fills the
+gap. The same applies to a `/login` inside any
 other config dir.
 
 With an explicit `ANTHROPIC_TOKEN`, the System default is that token's
