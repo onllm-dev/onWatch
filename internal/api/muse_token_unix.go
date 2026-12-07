@@ -72,5 +72,8 @@ func readMusePlatformKey(logger *slog.Logger) (string, string) {
 // dialog, and so they never reach the developer's real Keychain or
 // secret-service keyring - every lookup must go through here.
 var museKeychainLookup = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if testMode {
+		return nil, errCredentialCommandInTestMode
+	}
 	return exec.CommandContext(ctx, name, args...).Output()
 }

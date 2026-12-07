@@ -183,9 +183,16 @@ var errCursorKeychainSessionGone = errors.New("cursor: no Keychain account holds
 // cursorBoundedCommand builds a keyring command that the context kills on
 // timeout. WaitDelay bounds the wait after that kill too, so a helper the
 // tool started that still holds the output pipe cannot hang the agent.
+//
+// In test mode the real `security` and `secret-tool` never run, so tests
+// cannot read the developer's Keychain or keyring; the command fails with
+// errCredentialCommandInTestMode. A test's stub script still runs.
 func cursorBoundedCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = cursorKeyringWaitDelay
+	if testMode && (name == "security" || name == "secret-tool") {
+		cmd.Err = errCredentialCommandInTestMode
+	}
 	return cmd
 }
 
