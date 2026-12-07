@@ -137,10 +137,11 @@ describe('dashboard header markup', () => {
     expect(header).toContain('data-default-provider="{{index .Providers 0}}"');
   });
 
-  it('keeps the account pickers out of the header', () => {
-    for (const id of ['codex-profile-dropdown', 'minimax-profile-dropdown', 'alibaba-profile-dropdown']) {
-      expect(header).not.toContain(`id="${id}"`);
-      expect(html).toContain(`id="${id}"`);
+  it('puts the account pickers on the provider line, after the switcher', () => {
+    const accounts = header.slice(header.indexOf('<div class="header-accounts">'), header.indexOf('<div class="header-actions">'));
+    expect(header.indexOf('</nav>')).toBeLessThan(header.indexOf('<div class="header-accounts">'));
+    for (const id of ['codex-profile-dropdown', 'minimax-profile-dropdown', 'anthropic-profile-dropdown', 'alibaba-profile-dropdown']) {
+      expect(accounts).toContain(`id="${id}"`);
     }
   });
 

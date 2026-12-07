@@ -7,12 +7,14 @@
    ═══════════════════════════════════════════ */
 
 :root {
-  /* Surfaces */
-  --surface-page: #F0F2F5;
+  /* Surfaces: cool slate, matching the menubar */
+  --surface-page: #F3F5F8;
   --surface-card: #FFFFFF;
-  --surface-card-alt: #F7F8FA;
+  --surface-card-alt: #F8FAFC;
   --surface-raised: #FFFFFF;
-  --surface-inset: #F3F4F6;
+  --surface-inset: #F1F4F8;
+  /* A row under the pointer on a card: one step off the card in each theme. */
+  --surface-row-hover: #EBEEF2;
   --surface-overlay: rgba(0, 0, 0, 0.45);
 
   /* Text - all pass WCAG AA 4.5:1 on every light surface */
@@ -22,8 +24,8 @@
   --text-inverse: #FFFFFF;
 
   /* Borders */
-  --border-default: #E5E7EB;
-  --border-light: #F0F1F3;
+  --border-default: #DDE2E9;
+  --border-light: #E8ECF1;
   --border-focus: #0D9488;
 
   /* Accent: Teal */
@@ -137,7 +139,7 @@
   --surface-elevated: var(--surface-raised);
   /* Hover on the card-colored notification menu: page is 1.12:1 off the card
      in both themes, where card-alt is 1.06:1 in light and inset 1.04:1 in dark. */
-  --surface-hover: var(--surface-page);
+  --surface-hover: var(--surface-row-hover);
   --bg-primary: var(--surface-page);
   --on-surface: var(--text-primary);
   --on-surface-variant: var(--text-secondary);
@@ -158,21 +160,23 @@
    ═══════════════════════════════════════════ */
 
 [data-theme="dark"] {
-  --surface-page: #0F1117;
-  --surface-card: #1A1D24;
-  --surface-card-alt: #21242C;
-  --surface-raised: #252830;
-  --surface-inset: #161921;
-  --surface-overlay: rgba(0, 0, 0, 0.65);
+  /* Neutral near-black surfaces, matching the menubar */
+  --surface-page: #0D0D0D;
+  --surface-card: #161616;
+  --surface-card-alt: #1C1C1C;
+  --surface-raised: #222222;
+  --surface-inset: #111111;
+  --surface-overlay: rgba(0, 0, 0, 0.7);
 
-  /* Text - all pass WCAG AA 4.5:1 on #1A1D24 */
-  --text-primary: #F1F3F5;
-  --text-secondary: #ABB5C2;
-  --text-muted: #8891A0;
-  --text-inverse: #1A1D21;
+  /* Text - all pass WCAG AA 4.5:1 on every dark surface */
+  --text-primary: #F5F5F5;
+  --text-secondary: #B8B8B8;
+  --text-muted: #8F8F8F;
+  --text-inverse: #161616;
 
-  --border-default: #2F3440;
-  --border-light: #2A2E37;
+  --border-default: #2A2A2A;
+  --border-light: #212121;
+  --surface-row-hover: #222222;
   --border-focus: #14B8A6;
 
   --accent-teal: #14B8A6;
@@ -700,14 +704,22 @@ button, input, select { font-family: inherit; }
    the chart and insights below do not jump down. */
 .quota-grid:empty:not(.quota-grid-settled) { min-height: var(--quota-grid-reserve, 232px); }
 
-/* Welcome banner */
+/* Page title: the provider switcher in the header already names the page,
+   so the title is for screen readers only (no duplicate row). */
 .welcome-banner {
-  margin-bottom: 20px;
-  /* Title plus the account picker (Codex, MiniMax, Alibaba) when one is shown. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The current provider's account picker, on the header's provider line. */
+.header-accounts {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  min-width: 0;
 }
 .welcome-title {
   font-size: var(--text-headline);
@@ -3843,16 +3855,6 @@ select.settings-input {
   background: var(--border-default);
 }
 
-/* Beside the page title the banner's gap does the spacing, and a divider would
-   hang at the start of the line when the picker wraps. */
-.welcome-banner .codex-profile-dropdown {
-  margin-left: 0;
-}
-
-.welcome-banner .codex-profile-dropdown::before {
-  content: none;
-}
-
 .codex-profile-trigger {
   display: flex;
   align-items: center;
@@ -4917,7 +4919,10 @@ body.accounts-overview-mode #sessions-section {
   .header-actions { margin-left: auto; gap: 6px; }
   .last-updated { display: none; }
   .header-controls { gap: 4px; }
-  .provider-nav { order: 10; flex: 1 1 100%; margin-left: 0; }
+  .provider-nav { order: 10; flex: 1 1 0; margin-left: 0; }
+  .header-accounts { order: 11; }
+  /* Break before the provider line, so it gets a row of its own. */
+  .app-header::after { content: ''; order: 9; flex-basis: 100%; }
   .provider-switcher { flex: 1; }
   .provider-switcher-trigger { width: 100%; max-width: none; justify-content: space-between; }
   .provider-switcher-chevron { margin-left: auto; }

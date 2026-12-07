@@ -106,11 +106,13 @@ describe('aliased notification tokens', () => {
   });
 });
 
-describe('account picker beside the page title', () => {
-  it('drops the header offset and divider inside the welcome banner', () => {
+describe('account picker on the provider line', () => {
+  it('sits in the header with a divider, and the duplicate page title is visually hidden', () => {
     expect(rule('.codex-profile-dropdown')).toMatch(/margin-left:\s*8px/);
-    expect(rule('.welcome-banner .codex-profile-dropdown')).toMatch(/margin-left:\s*0;/);
-    expect(rule('.welcome-banner .codex-profile-dropdown::before')).toMatch(/content:\s*none;/);
+    expect(rule('.header-accounts')).toMatch(/display:\s*flex/);
+    const banner = rule('.welcome-banner');
+    expect(banner).toMatch(/position:\s*absolute/);
+    expect(banner).toMatch(/clip-path:\s*inset\(50%\)/);
   });
 });
 
