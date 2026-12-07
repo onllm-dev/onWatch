@@ -740,3 +740,47 @@ func formatID(v interface{}) string {
 		return fmt.Sprintf("%v", v)
 	}
 }
+
+// A reset already in the past, from a snapshot taken before it, reads as due:
+// no "Resetting..." label and no negative countdown.
+func TestMiniMaxPastResetReadsAsDue(t *testing.T) {
+	t.Parallel()
+	s, _ := store.New(":memory:")
+	defer s.Close()
+
+	captured := time.Now().UTC().Add(-3 * time.Hour)
+	snap := sharedMiniMaxSnapshotWithWindow(captured, 300, captured.Add(-time.Hour), time.Now().UTC().Add(-10*time.Minute))
+	if _, err := s.InsertMiniMaxSnapshot(snap, 2); err != nil {
+		t.Fatalf("InsertMiniMaxSnapshot: %v", err)
+	}
+	tr := tracker.NewMiniMaxTracker(s, nil)
+	if err := tr.Process(snap, 2); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	h := NewHandler(s, nil, nil, nil, nil)
+	h.SetMiniMaxTracker(tr)
+
+	check := func(where string, m map[string]interface{}) {
+		t.Helper()
+		if got := m["timeUntilReset"]; got != "reset due" {
+			t.Errorf("%s: timeUntilReset = %v, want \"reset due\"", where, got)
+		}
+		if got, ok := m["timeUntilResetSeconds"].(int64); !ok || got != 0 {
+			t.Errorf("%s: timeUntilResetSeconds = %v, want 0", where, m["timeUntilResetSeconds"])
+		}
+		if m["resetElapsed"] != true {
+			t.Errorf("%s: resetElapsed = %v, want true", where, m["resetElapsed"])
+		}
+	}
+
+	quotas, _ := h.buildMiniMaxCurrent(2)["quotas"].([]map[string]interface{})
+	if len(quotas) == 0 {
+		t.Fatal("no current quotas")
+	}
+	check("current", quotas[0])
+	summary, _ := h.buildMiniMaxSummaryMap(2)["coding_plan"].(map[string]interface{})
+	if summary == nil {
+		t.Fatal("no coding_plan summary")
+	}
+	check("summary", summary)
+}

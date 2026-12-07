@@ -1158,6 +1158,21 @@ func formatDuration(d time.Duration) string {
 	}
 }
 
+// putResetCountdown sets timeUntilReset and timeUntilResetSeconds for a reset
+// that is until away. A reset already in the past, from a snapshot taken
+// before it, reads as "reset due" with resetElapsed set, not as a negative
+// countdown that says "Resetting..." until the next poll (#147).
+func putResetCountdown(m map[string]interface{}, until time.Duration) {
+	if until <= 0 {
+		m["timeUntilReset"] = "reset due"
+		m["timeUntilResetSeconds"] = int64(0)
+		m["resetElapsed"] = true
+		return
+	}
+	m["timeUntilReset"] = formatDuration(until)
+	m["timeUntilResetSeconds"] = int64(until.Seconds())
+}
+
 // getProviderFromRequest extracts and validates the provider from the request
 func (h *Handler) getProviderFromRequest(r *http.Request) (string, error) {
 	if h.config == nil {
@@ -11259,10 +11274,8 @@ func (h *Handler) buildMiniMaxCurrentOK(accountID int64) (response map[string]in
 			"status":       minimaxUsageStatus(quota.UsedPercent),
 		}
 		if quota.ResetAt != nil {
-			timeUntilReset := time.Until(*quota.ResetAt)
 			q["resetAt"] = quota.ResetAt.Format(time.RFC3339)
-			q["timeUntilReset"] = formatDuration(timeUntilReset)
-			q["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
+			putResetCountdown(q, time.Until(*quota.ResetAt))
 		}
 		if h.minimaxTracker != nil && summaryModelName != "" {
 			if summary, err := h.minimaxTracker.UsageSummary(summaryModelName, accountID); err == nil && summary != nil {
@@ -11289,10 +11302,8 @@ func (h *Handler) buildMiniMaxCurrentOK(accountID int64) (response map[string]in
 			"isWeekly":     true,
 		}
 		if quota.WeeklyResetAt != nil {
-			timeUntilReset := time.Until(*quota.WeeklyResetAt)
 			q["resetAt"] = quota.WeeklyResetAt.Format(time.RFC3339)
-			q["timeUntilReset"] = formatDuration(timeUntilReset)
-			q["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
+			putResetCountdown(q, time.Until(*quota.WeeklyResetAt))
 		}
 		if quota.WeeklyWindowStart != nil {
 			q["windowStart"] = quota.WeeklyWindowStart.Format(time.RFC3339)
@@ -11977,7 +11988,7 @@ func buildMiniMaxSummaryResponse(summary *tracker.MiniMaxSummary) map[string]int
 	}
 	if summary.ResetAt != nil {
 		result["resetAt"] = summary.ResetAt.Format(time.RFC3339)
-		result["timeUntilReset"] = formatDuration(summary.TimeUntilReset)
+		putResetCountdown(result, summary.TimeUntilReset)
 	}
 	if !summary.TrackingSince.IsZero() {
 		result["trackingSince"] = summary.TrackingSince.Format(time.RFC3339)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -887,6 +888,37 @@ func TestGeminiInsights_ViaRouter_NilStore(t *testing.T) {
 	}
 }
 
+func TestBuildGeminiInsights_PastOrUnknownResetDoesNotSayResetting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		resetAt *time.Time
+	}{
+		{name: "past reset", resetAt: func() *time.Time { v := time.Now().UTC().Add(-time.Hour); return &v }()},
+		{name: "unknown reset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := store.New(":memory:")
+			if err != nil {
+				t.Fatalf("store.New: %v", err)
+			}
+			defer s.Close()
+			insertTestGeminiSnapshot(t, s, time.Now().UTC(), []api.GeminiQuota{{
+				ModelID: "gemini-2.5-pro", RemainingFraction: 0.8, UsagePercent: 20, ResetTime: tc.resetAt,
+			}})
+
+			h := NewHandler(s, nil, nil, nil, createTestConfigWithGemini())
+			resp := h.buildGeminiInsights(nil, time.Hour)
+			if len(resp.Insights) != 1 {
+				t.Fatalf("insights = %d, want 1", len(resp.Insights))
+			}
+			if got := resp.Insights[0].Sublabel; got == "" || strings.Contains(got, "Resetting...") {
+				t.Fatalf("sublabel = %q, want useful non-resetting quota information", got)
+			}
+		})
+	}
+}
+
 // keysOf returns the keys of a map for debug output.
 func keysOf(m map[string]interface{}) []string {
 	keys := make([]string, 0, len(m))
@@ -894,4 +926,29 @@ func keysOf(m map[string]interface{}) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// A reset already in the past reads as due on the current card, not as a
+// negative countdown labelled "Resetting...".
+func TestBuildGeminiCurrent_PastResetReadsAsDue(t *testing.T) {
+	t.Parallel()
+	s, err := store.New(":memory:")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer s.Close()
+	past := time.Now().UTC().Add(-time.Hour)
+	insertTestGeminiSnapshot(t, s, time.Now().UTC().Add(-2*time.Hour), []api.GeminiQuota{{
+		ModelID: "gemini-2.5-pro", RemainingFraction: 0.8, UsagePercent: 20, ResetTime: &past,
+	}})
+
+	h := NewHandler(s, nil, nil, nil, createTestConfigWithGemini())
+	quotas, _ := h.buildGeminiCurrent()["quotas"].([]map[string]interface{})
+	if len(quotas) != 1 {
+		t.Fatalf("quotas = %d, want 1", len(quotas))
+	}
+	q := quotas[0]
+	if q["timeUntilReset"] != "reset due" || q["timeUntilResetSeconds"] != int64(0) || q["resetElapsed"] != true {
+		t.Fatalf("past reset = %v / %v / %v, want reset due / 0 / true", q["timeUntilReset"], q["timeUntilResetSeconds"], q["resetElapsed"])
+	}
 }

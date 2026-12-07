@@ -63,10 +63,8 @@ func (h *Handler) buildGeminiCurrentOK() (response map[string]interface{}, readO
 			"status":            geminiUsageStatus(fq.UsagePercent),
 		}
 		if fq.ResetTime != nil {
-			timeUntilReset := time.Until(*fq.ResetTime)
 			quota["resetTime"] = fq.ResetTime.Format(time.RFC3339)
-			quota["timeUntilReset"] = formatDuration(timeUntilReset)
-			quota["timeUntilResetSeconds"] = int64(timeUntilReset.Seconds())
+			putResetCountdown(quota, time.Until(*fq.ResetTime))
 		}
 		if h.geminiTracker != nil {
 			if summary, err := h.geminiTracker.UsageSummary(fq.FamilyID); err == nil && summary != nil {
@@ -251,8 +249,7 @@ func (h *Handler) summaryGemini(w http.ResponseWriter, r *http.Request) {
 	}
 	if summary.ResetTime != nil {
 		result["resetTime"] = summary.ResetTime.Format(time.RFC3339)
-		result["timeUntilReset"] = formatDuration(summary.TimeUntilReset)
-		result["timeUntilResetSeconds"] = int64(summary.TimeUntilReset.Seconds())
+		putResetCountdown(result, summary.TimeUntilReset)
 	}
 	if !summary.TrackingSince.IsZero() {
 		result["trackingSince"] = summary.TrackingSince.Format(time.RFC3339)
@@ -381,9 +378,12 @@ func (h *Handler) buildGeminiInsights(hidden map[string]bool, _ time.Duration) i
 		}
 
 		remaining := fq.RemainingFraction * 100
+		// A reset that is unknown or already past has no countdown to show:
+		// formatDuration would print "Resetting..." until the next poll.
 		resetStr := ""
-		if fq.ResetTime != nil {
-			resetStr = formatDuration(time.Until(*fq.ResetTime))
+		resetAhead := fq.ResetTime != nil && fq.ResetTime.After(now)
+		if resetAhead {
+			resetStr = formatDuration(fq.ResetTime.Sub(now))
 		}
 
 		var item insightItem
@@ -405,7 +405,7 @@ func (h *Handler) buildGeminiInsights(hidden map[string]bool, _ time.Duration) i
 			hoursToExhaust := remaining / rate
 			exhaustDur := time.Duration(hoursToExhaust * float64(time.Hour))
 
-			if fq.ResetTime != nil && now.Add(exhaustDur).Before(*fq.ResetTime) {
+			if resetAhead && now.Add(exhaustDur).Before(*fq.ResetTime) {
 				// Exhausts before reset
 				item.Severity = "negative"
 				item.Metric = fmt.Sprintf("%.1f%%/hr", rate)
@@ -415,7 +415,7 @@ func (h *Handler) buildGeminiInsights(hidden map[string]bool, _ time.Duration) i
 				item.Severity = "warning"
 				item.Metric = fmt.Sprintf("%.1f%%/hr", rate)
 				if resetStr != "" {
-					projected := fq.UsagePercent + (rate * time.Until(*fq.ResetTime).Hours())
+					projected := fq.UsagePercent + (rate * fq.ResetTime.Sub(now).Hours())
 					if projected > 100 {
 						projected = 100
 					}
