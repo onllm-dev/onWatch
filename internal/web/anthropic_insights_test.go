@@ -373,3 +373,34 @@ func TestAnthropicWindows_CyclesWithoutResetTime(t *testing.T) {
 		t.Fatalf("windows = %+v, want peaks 50, 40, 0", got)
 	}
 }
+
+// Each window can be recorded many times (reset-time jitter, history merged
+// from two logins). The typical-window tile still sees enough history: 20
+// windows recorded 3 times each are 20 windows, not the few that fit in the
+// newest 50 records.
+func TestAnthropicInsights_TypicalWindowSeesEnoughHistory(t *testing.T) {
+	now := time.Now().UTC()
+	h, s := insightsFixture(t, quota("five_hour", 7, 4*time.Hour), quota("seven_day", 57, 5*24*time.Hour))
+	acct := s.AnthropicDefaultAccountID()
+	for w := 0; w < 20; w++ {
+		reset := now.Add(-time.Duration(w+1) * 6 * time.Hour)
+		for r := 0; r < 3; r++ {
+			start := reset.Add(-5*time.Hour + time.Duration(r)*time.Minute)
+			if _, err := s.CreateAnthropicCycleForAccount(acct, "five_hour", start, &reset); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.CloseAnthropicCycleForAccount(acct, "five_hour", start.Add(time.Minute), 50, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, st := range h.buildAnthropicInsights(map[string]bool{}, 7*24*time.Hour).Stats {
+		if st.Label == "Typical 5-hour window" {
+			if st.Sublabel != "avg of 20 windows" {
+				t.Fatalf("tile = %+v, want avg of 20 windows", st)
+			}
+			return
+		}
+	}
+	t.Fatal("no 5-hour tile")
+}

@@ -7342,14 +7342,17 @@ func (h *Handler) buildAnthropicInsightsForAccount(hidden map[string]bool, range
 	// that were used.
 	quotaBillingCount := map[string]int{}
 	quotaBillingAvg := map[string]float64{}
+	// The last 30 days, read from at most 200 cycles: one window can be
+	// recorded many times, so 50 records could hold only a day or two.
+	since := time.Now().Add(-30 * 24 * time.Hour)
 	for _, name := range []string{"five_hour", "seven_day"} {
-		cycles, err := h.store.QueryAnthropicCycleHistoryForAccount(account, name, 50)
+		cycles, err := h.store.QueryAnthropicCycleHistoryForAccount(account, name, 200)
 		if err != nil {
 			continue
 		}
 		var sum float64
 		for _, w := range anthropicWindows(cycles, anthropicWindowLength(name)) {
-			if w.peak > 0 {
+			if w.peak > 0 && !w.start.Before(since) {
 				quotaBillingCount[name]++
 				sum += w.peak
 			}
