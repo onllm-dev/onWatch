@@ -1673,6 +1673,39 @@ func TestHandler_Dashboard_PreservesProviderQueryParam(t *testing.T) {
 	}
 }
 
+// The header reads as one line: provider switcher, the provider's account
+// picker, then All. A single provider has no switcher but keeps its picker.
+func TestHandler_Dashboard_HeaderOrder(t *testing.T) {
+	t.Parallel()
+	render := func(cfg *config.Config, provider string) string {
+		h := NewHandler(nil, nil, nil, nil, cfg)
+		rr := httptest.NewRecorder()
+		h.Dashboard(rr, httptest.NewRequest(http.MethodGet, "/?provider="+provider, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d", rr.Code)
+		}
+		body := rr.Body.String()
+		return body[:strings.Index(body, "</header>")]
+	}
+
+	header := render(createTestConfigWithBoth(), "synthetic")
+	switcher := strings.Index(header, `id="provider-switcher"`)
+	picker := strings.Index(header, `id="anthropic-profile-dropdown"`)
+	all := strings.Index(header, `provider-nav-all`)
+	navEnd := strings.Index(header, `</nav>`)
+	if switcher < 0 || picker < switcher || all < picker || navEnd < all {
+		t.Fatalf("header order switcher=%d picker=%d all=%d </nav>=%d; want switcher, picker, All inside the nav", switcher, picker, all, navEnd)
+	}
+
+	single := render(createTestConfigWithCodex(), "codex")
+	if strings.Contains(single, `id="provider-nav"`) {
+		t.Error("a single provider needs no switcher")
+	}
+	if strings.Count(single, `id="codex-profile-dropdown"`) != 1 {
+		t.Error("a single provider still renders its account picker, once")
+	}
+}
+
 func TestHandler_Dashboard_CodexView_RestoresProfileTabsAndTables(t *testing.T) {
 	t.Parallel()
 	cfg := createTestConfigWithCodex()

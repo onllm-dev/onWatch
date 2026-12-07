@@ -137,11 +137,19 @@ describe('dashboard header markup', () => {
     expect(header).toContain('data-default-provider="{{index .Providers 0}}"');
   });
 
-  it('puts the account pickers on the provider line, after the switcher', () => {
-    const accounts = header.slice(header.indexOf('<div class="header-accounts">'), header.indexOf('<div class="header-actions">'));
-    expect(header.indexOf('</nav>')).toBeLessThan(header.indexOf('<div class="header-accounts">'));
+  it('puts the account pickers on the provider line: switcher, account, then All', () => {
+    const nav = header.slice(header.indexOf('<nav class="provider-nav"'), header.indexOf('</nav>'));
+    const switcher = nav.indexOf('id="provider-switcher"');
+    const accounts = nav.indexOf('{{template "header-accounts" .}}');
+    const all = nav.indexOf('provider-nav-all');
+    expect(switcher).toBeGreaterThan(-1);
+    expect(accounts).toBeGreaterThan(switcher);
+    expect(all).toBeGreaterThan(accounts);
+    // With a single provider there is no nav, but the pickers still render.
+    expect(header.slice(header.indexOf('</nav>'))).toMatch(/\{\{else\}\}\s*\{\{template "header-accounts" \.\}\}\s*\{\{end\}\}/);
+    const define = html.slice(html.indexOf('{{define "header-accounts"}}'));
     for (const id of ['codex-profile-dropdown', 'minimax-profile-dropdown', 'anthropic-profile-dropdown', 'alibaba-profile-dropdown']) {
-      expect(accounts).toContain(`id="${id}"`);
+      expect(define).toContain(`id="${id}"`);
     }
   });
 

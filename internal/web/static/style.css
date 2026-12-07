@@ -355,8 +355,9 @@ button, input, select { font-family: inherit; }
   letter-spacing: -0.02em;
 }
 
-/* Provider navigation: a permanent All link plus a searchable switcher.
-   Every option is a .provider-tab link inside the switcher panel. */
+/* Provider navigation: a searchable switcher, the current provider's
+   account picker, then a permanent All link. Every option is a .provider-tab
+   link inside the switcher panel. */
 .provider-nav {
   display: flex;
   align-items: center;
@@ -365,9 +366,11 @@ button, input, select { font-family: inherit; }
   min-width: 0;
   flex: 0 1 auto;
 }
+/* All comes last on the line, after the switcher and the account picker. */
 .provider-nav-all {
   border: 1px solid transparent;
   min-height: 36px;
+  margin-left: var(--space-2);
 }
 .provider-switcher {
   position: relative;
@@ -377,17 +380,18 @@ button, input, select { font-family: inherit; }
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 36px;
+  min-height: 40px;
   max-width: 280px;
   padding: 6px 10px 6px 12px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   background: var(--surface-card);
   color: var(--text-primary);
-  font-size: var(--text-label);
+  font-size: var(--text-body);
   font-weight: 600;
   cursor: pointer;
 }
+.provider-switcher-trigger .provider-tab-icon { width: 18px; height: 18px; }
 .provider-switcher-trigger:not(.has-current) { color: var(--text-secondary); font-weight: 500; }
 .provider-switcher-trigger:hover { border-color: var(--accent-teal); }
 .provider-switcher-trigger:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }

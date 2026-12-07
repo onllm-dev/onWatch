@@ -8,19 +8,13 @@
             <span class="brand-text">onWatch</span>
         </a>
         {{if gt (len .Providers) 1}}
-        {{/* All is a permanent destination; every other provider sits in a
-             searchable switcher, so the header never runs out of width however
-             many providers are configured. Options are links: deep links, new
-             tabs and back/forward all work. The data-provider order is the
-             server order (the first one is the default page). */}}
+        {{/* Every provider but All sits in a searchable switcher, so the
+             header never runs out of width however many providers are
+             configured; the account picker follows it and All, a permanent
+             destination, comes last. Options are links: deep links, new tabs
+             and back/forward all work. The data-provider order is the server
+             order (the first one is the default page). */}}
         <nav class="provider-nav" id="provider-nav" aria-label="Providers" data-default-provider="{{index .Providers 0}}">
-            {{range .Providers}}{{if eq . "both"}}
-            <a class="provider-tab provider-nav-all {{if eq . $.CurrentProvider}}active{{end}}" href="{{$.BasePath}}/?provider=both"
-               data-provider="both"{{if eq . $.CurrentProvider}} aria-current="page"{{end}}>
-                <img class="provider-tab-icon" src="{{$.BasePath}}/static/icons/all.svg" width="14" height="14" alt="" decoding="async" aria-hidden="true">
-                <span class="provider-tab-label">{{$label := index $.ProviderLabels .}}{{if $label}}{{$label}}{{else}}All{{end}}</span>
-            </a>
-            {{end}}{{end}}
             <div class="provider-switcher" id="provider-switcher">
                 {{$current := ""}}{{range .Providers}}{{if and (eq . $.CurrentProvider) (ne . "both")}}{{$current = .}}{{end}}{{end}}
                 <button type="button" class="provider-switcher-trigger{{if $current}} has-current{{end}}" id="provider-switcher-trigger"
@@ -50,41 +44,18 @@
                     <p class="provider-switcher-empty" id="provider-switcher-empty" hidden>No provider matches.</p>
                 </div>
             </div>
+            {{template "header-accounts" .}}
+            {{range .Providers}}{{if eq . "both"}}
+            <a class="provider-tab provider-nav-all {{if eq . $.CurrentProvider}}active{{end}}" href="{{$.BasePath}}/?provider=both"
+               data-provider="both"{{if eq . $.CurrentProvider}} aria-current="page"{{end}}>
+                <img class="provider-tab-icon" src="{{$.BasePath}}/static/icons/all.svg" width="14" height="14" alt="" decoding="async" aria-hidden="true">
+                <span class="provider-tab-label">{{$label := index $.ProviderLabels .}}{{if $label}}{{$label}}{{else}}All{{end}}</span>
+            </a>
+            {{end}}{{end}}
         </nav>
+        {{else}}
+        {{template "header-accounts" .}}
         {{end}}
-        {{/* The account picker of the current provider (Codex, MiniMax,
-             Anthropic, Alibaba) sits beside the provider switcher, so the
-             provider and the account read as one line. */}}
-        <div class="header-accounts">
-            <div class="codex-profile-dropdown" id="codex-profile-dropdown" style="display: none;">
-                <button class="codex-profile-trigger" id="codex-profile-trigger" aria-haspopup="listbox" aria-expanded="false">
-                    <span class="codex-profile-label" id="codex-profile-label">Profile</span>
-                    <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-                </button>
-                <ul class="codex-profile-menu" id="codex-profile-menu" role="listbox" aria-label="Select Codex profile"></ul>
-            </div>
-            <div class="codex-profile-dropdown" id="minimax-profile-dropdown" style="display: none;">
-                <button class="codex-profile-trigger" id="minimax-profile-trigger" aria-haspopup="listbox" aria-expanded="false">
-                    <span class="codex-profile-label" id="minimax-profile-label">Account</span>
-                    <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-                </button>
-                <ul class="codex-profile-menu" id="minimax-profile-menu" role="listbox" aria-label="Select MiniMax account"></ul>
-            </div>
-            <div class="codex-profile-dropdown" id="anthropic-profile-dropdown" style="display: none;">
-                <button class="codex-profile-trigger" id="anthropic-profile-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Claude account">
-                    <span class="codex-profile-label" id="anthropic-profile-label">Account</span>
-                    <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-                </button>
-                <ul class="codex-profile-menu" id="anthropic-profile-menu" role="listbox" aria-label="Select Claude account"></ul>
-            </div>
-            <div class="codex-profile-dropdown" id="alibaba-profile-dropdown" style="display: none;">
-                <button class="codex-profile-trigger" id="alibaba-profile-trigger" aria-haspopup="listbox" aria-expanded="false">
-                    <span class="codex-profile-label" id="alibaba-profile-label">Account</span>
-                    <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-                </button>
-                <ul class="codex-profile-menu" id="alibaba-profile-menu" role="listbox" aria-label="Select Alibaba account"></ul>
-            </div>
-        </div>
         <div class="header-actions">
             <button class="header-btn" id="refresh-btn" aria-label="Refresh data" title="Refresh now">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
@@ -829,4 +800,40 @@
         <div class="modal-body" id="modal-body"></div>
     </div>
 </div>
+{{end}}
+
+{{define "header-accounts"}}
+    {{/* The account picker of the current provider (Codex, MiniMax,
+         Anthropic, Alibaba) sits beside the provider switcher, so the
+         provider and the account read as one line; All comes last. */}}
+    <div class="header-accounts">
+        <div class="codex-profile-dropdown" id="codex-profile-dropdown" style="display: none;">
+            <button class="codex-profile-trigger" id="codex-profile-trigger" aria-haspopup="listbox" aria-expanded="false">
+                <span class="codex-profile-label" id="codex-profile-label">Profile</span>
+                <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <ul class="codex-profile-menu" id="codex-profile-menu" role="listbox" aria-label="Select Codex profile"></ul>
+        </div>
+        <div class="codex-profile-dropdown" id="minimax-profile-dropdown" style="display: none;">
+            <button class="codex-profile-trigger" id="minimax-profile-trigger" aria-haspopup="listbox" aria-expanded="false">
+                <span class="codex-profile-label" id="minimax-profile-label">Account</span>
+                <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <ul class="codex-profile-menu" id="minimax-profile-menu" role="listbox" aria-label="Select MiniMax account"></ul>
+        </div>
+        <div class="codex-profile-dropdown" id="anthropic-profile-dropdown" style="display: none;">
+            <button class="codex-profile-trigger" id="anthropic-profile-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Claude account">
+                <span class="codex-profile-label" id="anthropic-profile-label">Account</span>
+                <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <ul class="codex-profile-menu" id="anthropic-profile-menu" role="listbox" aria-label="Select Claude account"></ul>
+        </div>
+        <div class="codex-profile-dropdown" id="alibaba-profile-dropdown" style="display: none;">
+            <button class="codex-profile-trigger" id="alibaba-profile-trigger" aria-haspopup="listbox" aria-expanded="false">
+                <span class="codex-profile-label" id="alibaba-profile-label">Account</span>
+                <svg class="codex-profile-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <ul class="codex-profile-menu" id="alibaba-profile-menu" role="listbox" aria-label="Select Alibaba account"></ul>
+        </div>
+    </div>
 {{end}}
