@@ -305,7 +305,7 @@ func (s *Store) QueryActiveGrokResetCycle(accountID int64, quotaName string) (*G
 	err := s.db.QueryRow(
 		`SELECT id, account_id, quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta
 		 FROM grok_reset_cycles WHERE account_id = ? AND quota_name = ? AND cycle_end IS NULL
-		 ORDER BY cycle_start DESC LIMIT 1`,
+		 ORDER BY cycle_start DESC, id DESC LIMIT 1`,
 		accountID, quotaName,
 	).Scan(&c.ID, &c.AccountID, &c.QuotaName, &startStr, &endStr, &resetsStr, &c.PeakUtilization, &c.TotalDelta)
 	if err == sql.ErrNoRows {
@@ -338,6 +338,19 @@ func (s *Store) UpdateGrokResetCycleEnd(id int64, end time.Time, peak, delta flo
 	return nil
 }
 
+// UpdateGrokResetCycleProgress saves an open cycle's peak and accumulated
+// usage, so the values survive a restart and the close keeps them.
+func (s *Store) UpdateGrokResetCycleProgress(id int64, peak, delta float64) error {
+	_, err := s.db.Exec(
+		`UPDATE grok_reset_cycles SET peak_utilization = ?, total_delta = ? WHERE id = ? AND cycle_end IS NULL`,
+		peak, delta, id,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update grok reset cycle: %w", err)
+	}
+	return nil
+}
+
 // QueryGrokCyclesForQuota returns recent cycles (closed + active) for summary stats. Limit applied.
 func (s *Store) QueryGrokCyclesForQuota(accountID int64, quotaName string, limit int) ([]*GrokResetCycle, error) {
 	if accountID == 0 {
@@ -350,7 +363,7 @@ func (s *Store) QueryGrokCyclesForQuota(accountID int64, quotaName string, limit
 		`SELECT id, account_id, quota_name, cycle_start, cycle_end, resets_at, peak_utilization, total_delta
 		 FROM grok_reset_cycles
 		 WHERE account_id = ? AND quota_name = ?
-		 ORDER BY cycle_start DESC
+		 ORDER BY cycle_start DESC, id DESC
 		 LIMIT ?`,
 		accountID, quotaName, limit,
 	)

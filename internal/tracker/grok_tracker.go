@@ -127,20 +127,18 @@ func (t *GrokTracker) processQuota(accountID int64, q api.GrokQuota, capturedAt 
 	}
 
 	// ongoing cycle
+	peak, delta := cycle.PeakUtilization, cycle.TotalDelta
 	if t.hasLastFor(accountID, quotaName) {
-		last := t.lastValues[accountID][quotaName]
-		delta := current - last
-		if delta > 0 {
-			cycle.TotalDelta += delta
+		if d := current - t.lastValues[accountID][quotaName]; d > 0 {
+			delta += d
 		}
-		if current > cycle.PeakUtilization {
-			cycle.PeakUtilization = current
-		}
-		// Note: our store currently only has Update on close; for ongoing we just keep in memory.
-		// On next reset the final peak/delta will be written. For live rate we use in-mem.
-	} else {
-		if current > cycle.PeakUtilization {
-			cycle.PeakUtilization = current
+	}
+	if current > peak {
+		peak = current
+	}
+	if peak != cycle.PeakUtilization || delta != cycle.TotalDelta {
+		if err := t.store.UpdateGrokResetCycleProgress(cycle.ID, peak, delta); err != nil {
+			return fmt.Errorf("update cycle: %w", err)
 		}
 	}
 
@@ -218,17 +216,22 @@ func (t *GrokTracker) GetGrokSummary(accountID int64, quotaName string, latest *
 		}
 	}
 
-	// Cycle stats (best effort from store)
+	// Cycle stats (best effort from store). The open cycle is still running,
+	// so it is not a completed cycle and would drag the average down.
 	if cycles, err := t.store.QueryGrokCyclesForQuota(accountID, quotaName, 50); err == nil {
-		sum.CompletedCycles = len(cycles)
+		var closedDelta float64
 		for _, c := range cycles {
 			sum.TotalTracked += c.TotalDelta
 			if c.PeakUtilization > sum.PeakCycle {
 				sum.PeakCycle = c.PeakUtilization
 			}
+			if c.CycleEnd != nil {
+				sum.CompletedCycles++
+				closedDelta += c.TotalDelta
+			}
 		}
-		if len(cycles) > 0 {
-			sum.AvgPerCycle = sum.TotalTracked / float64(len(cycles))
+		if sum.CompletedCycles > 0 {
+			sum.AvgPerCycle = closedDelta / float64(sum.CompletedCycles)
 		}
 	}
 	return sum
