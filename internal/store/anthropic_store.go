@@ -93,8 +93,32 @@ func (s *Store) QueryLatestAnthropicForAccount(accountID int64) (*api.AnthropicS
 	}
 
 	snapshot.CapturedAt, _ = time.Parse(time.RFC3339Nano, capturedAt)
+	return s.loadAnthropicSnapshotQuotas(&snapshot)
+}
 
-	// Load quota values
+// QueryLatestAnthropicAPIForAccount returns an account's newest usage-API
+// snapshot (never a statusline sample) captured at or after since, or nil.
+func (s *Store) QueryLatestAnthropicAPIForAccount(accountID int64, since time.Time) (*api.AnthropicSnapshot, error) {
+	accountID = s.anthropicAccount(accountID)
+	snapshot := api.AnthropicSnapshot{AccountID: accountID}
+	var capturedAt string
+	err := s.db.QueryRow(
+		`SELECT id, captured_at FROM anthropic_snapshots
+		WHERE account_id = ? AND captured_at >= ? AND instr(raw_json, '`+anthropicStatuslineMarker+`') = 0
+		ORDER BY captured_at DESC, id DESC LIMIT 1`, accountID, since.UTC().Format(time.RFC3339Nano),
+	).Scan(&snapshot.ID, &capturedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query latest anthropic api snapshot: %w", err)
+	}
+	snapshot.CapturedAt, _ = time.Parse(time.RFC3339Nano, capturedAt)
+	return s.loadAnthropicSnapshotQuotas(&snapshot)
+}
+
+// loadAnthropicSnapshotQuotas attaches a snapshot's known quota values.
+func (s *Store) loadAnthropicSnapshotQuotas(snapshot *api.AnthropicSnapshot) (*api.AnthropicSnapshot, error) {
 	rows, err := s.db.Query(
 		`SELECT quota_name, utilization, resets_at FROM anthropic_quota_values WHERE snapshot_id = ? ORDER BY quota_name`,
 		snapshot.ID,
@@ -121,7 +145,7 @@ func (s *Store) QueryLatestAnthropicForAccount(accountID int64) (*api.AnthropicS
 		snapshot.Quotas = append(snapshot.Quotas, q)
 	}
 
-	return &snapshot, rows.Err()
+	return snapshot, rows.Err()
 }
 
 // QueryAnthropicRange returns the System default account's snapshots within

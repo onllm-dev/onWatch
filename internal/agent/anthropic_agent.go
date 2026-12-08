@@ -384,26 +384,33 @@ func (a *AnthropicAgent) SetAccountRouter(r *AnthropicAccountRouter) {
 // was handled here, so the caller must not treat it as the default's: either
 // it was stored under another login, or its login could not be determined and
 // it was skipped. Only a System default sample returns false.
+//
+// The session layout names a login (ResolveSample); the sample's reset times
+// confirm it, or name the login it really belongs to (AttributeSample).
 func (a *AnthropicAgent) recordOtherAccountSample(rl *StatuslineRateLimits, origin statuslineOrigin, now time.Time) bool {
 	if a.accounts == nil {
 		return false
 	}
 	rawMtime, _ := readStatuslineMtime(a.statuslinePath)
-	accountID, isDefault, err := a.accounts.ResolveSample(origin, rawMtime)
-	if err != nil {
-		// Storing it as the default's could put another login's usage in the
-		// default's history, so the sample is dropped.
-		if errors.Is(err, errUnattributable) {
-			a.logger.Debug("Skipping statusline sample from an unidentified Claude login", "error", err)
-		} else {
-			a.logger.Error("Failed to attribute statusline sample to a Claude account", "error", err)
-		}
+	snapshot := statuslineToSnapshot(rl, readStatuslineCapturedAt(a.statuslinePath, now))
+	named, _, err := a.accounts.ResolveSample(origin, rawMtime)
+	if err != nil && !errors.Is(err, errUnattributable) {
+		a.logger.Error("Failed to attribute statusline sample to a Claude account", "error", err)
 		return true
 	}
-	if isDefault {
+	accountID, ok := a.accounts.AttributeSample(snapshot, named)
+	if !ok {
+		// Storing it under a guess could put one login's usage in another's
+		// history, so the sample is dropped.
+		a.logger.Debug("Skipping statusline sample no Claude account can be shown to own", "named", named)
+		return true
+	}
+	if accountID != named {
+		a.logger.Debug("Statusline sample carries another Claude account's reset times", "named", named, "account", accountID)
+	}
+	if accountID == a.store.AnthropicDefaultAccountID() {
 		return false
 	}
-	snapshot := statuslineToSnapshot(rl, readStatuslineCapturedAt(a.statuslinePath, now))
 	snapshot.AccountID = accountID
 	inserted, err := a.accounts.Record(snapshot, rawMtime)
 	if err != nil {
@@ -1095,7 +1102,14 @@ func (a *AnthropicAgent) poll(ctx context.Context) {
 				return
 			}
 			snapshot.AccountID = a.snapshotAccount()
-			inserted, err := a.insertStatuslineSnapshot(snapshot, rawMtime)
+			var inserted bool
+			var err error
+			if olderThanStored(a.store, snapshot.AccountID, snapshot) {
+				// An idle session's last reading: the account has moved on.
+				a.logger.Debug("Skipping statusline sample older than the stored usage")
+			} else {
+				inserted, err = a.insertStatuslineSnapshot(snapshot, rawMtime)
+			}
 			if err != nil {
 				a.logger.Error("Failed to insert statusline snapshot", "error", err)
 				return // don't fall through to API polling on DB error

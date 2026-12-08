@@ -34,7 +34,8 @@ import (
 // (errUnattributable). Only a payload with no transcript_path at all, which
 // predates multi-account, goes to the System default as it always did. The
 // daemon's own CLAUDE_CONFIG_DIR is never consulted: it says nothing about
-// the session that wrote the sample.
+// the session that wrote the sample. The sample's reset times then confirm the
+// login, or name the one it really belongs to (see AttributeSample).
 //
 // Other logins are recorded read-only from their statusline samples: onWatch
 // never refreshes or writes their credentials.
@@ -638,8 +639,9 @@ func (r *AnthropicAccountRouter) ConfigDirs() []string {
 }
 
 // Record stores a statusline sample for a non-default account and feeds its
-// tracker. The same file mtime is stored once per account. It reports whether
-// a new row was written.
+// tracker. The same file mtime is stored once per account, and an idle
+// session's older reading (olderThanStored) not at all. It reports whether a
+// new row was written.
 func (r *AnthropicAccountRouter) Record(snapshot *api.AnthropicSnapshot, rawMtime time.Time) (bool, error) {
 	if snapshot.AccountID <= 0 {
 		return false, fmt.Errorf("anthropic account router: snapshot without an account")
@@ -647,6 +649,12 @@ func (r *AnthropicAccountRouter) Record(snapshot *api.AnthropicSnapshot, rawMtim
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if last, ok := r.lastMtime[snapshot.AccountID]; ok && !rawMtime.IsZero() && rawMtime.Equal(last) {
+		return false, nil
+	}
+	// Checked under the lock, so an API reading stored meanwhile (RecordAPI)
+	// is seen.
+	if olderThanStored(r.store, snapshot.AccountID, snapshot) {
+		r.logger.Debug("Skipping statusline sample older than the account's stored usage", "account", snapshot.AccountID)
 		return false, nil
 	}
 	if err := r.storeLocked(snapshot); err != nil {

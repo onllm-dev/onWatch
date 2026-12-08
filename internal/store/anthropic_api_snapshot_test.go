@@ -83,3 +83,29 @@ func TestLastAnthropicAPISnapshot_EmptyTable(t *testing.T) {
 		t.Error("expected no API snapshot in an empty table")
 	}
 }
+
+// A statusline sample is checked against an account's own API reading, so the
+// lookup must skip statusline rows, honour its cutoff and return the quotas.
+func TestQueryLatestAnthropicAPIForAccount(t *testing.T) {
+	t.Parallel()
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	defer s.Close()
+
+	apiAt := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)
+	insertSourcedSnapshot(t, s, apiAt, false)
+	insertSourcedSnapshot(t, s, time.Now().UTC().Add(-time.Minute), true)
+
+	got, err := s.QueryLatestAnthropicAPIForAccount(0, time.Now().UTC().Add(-time.Hour))
+	if err != nil || got == nil {
+		t.Fatalf("got %v, %v; want the API reading", got, err)
+	}
+	if !got.CapturedAt.Equal(apiAt) || len(got.Quotas) != 1 || got.Quotas[0].Utilization != 10 {
+		t.Errorf("got %v with %+v; want the API reading at %v with its quota", got.CapturedAt, got.Quotas, apiAt)
+	}
+	if got, err := s.QueryLatestAnthropicAPIForAccount(0, time.Now().UTC().Add(-10*time.Minute)); err != nil || got != nil {
+		t.Errorf("cutoff after the API reading: got %v, %v; want none", got, err)
+	}
+}
