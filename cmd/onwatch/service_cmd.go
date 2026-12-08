@@ -33,7 +33,6 @@ var (
 	autostartLocation       = service.Location
 	autostartStopSupervisor = service.StopSupervisor
 	stopLaunchAgent         = service.StopLaunchAgent
-	loadLaunchAgent         = service.StartLaunchAgent
 	probeLaunchAgent        = service.LaunchAgentLoaded
 	orphanDaemonPID         = runningDaemonPID
 	stopOrphanDaemon        = stopProcess

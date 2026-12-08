@@ -41,7 +41,6 @@ func newAutostartHarness(t *testing.T) *autostartHarness {
 
 	prevSupported, prevInstalled, prevLoaded := autostartSupported, autostartInstalled, autostartLoaded
 	prevInstall, prevUninstall, prevRestart := autostartInstall, autostartUninstall, autostartRestart
-	prevLoadLaunchAgent := loadLaunchAgent
 	prevSpawn, prevTerm := startDaemonProcess, stdinIsTerminal
 
 	autostartSupported = func() bool { return h.supported }
@@ -60,7 +59,6 @@ func newAutostartHarness(t *testing.T) *autostartHarness {
 		h.restarts++
 		return h.restartErr
 	}
-	loadLaunchAgent = autostartRestart
 	startDaemonProcess = func(path string) (int, error) {
 		h.spawns = append(h.spawns, path)
 		return h.spawnPID, h.spawnErr
@@ -70,7 +68,6 @@ func newAutostartHarness(t *testing.T) *autostartHarness {
 	t.Cleanup(func() {
 		autostartSupported, autostartInstalled, autostartLoaded = prevSupported, prevInstalled, prevLoaded
 		autostartInstall, autostartUninstall, autostartRestart = prevInstall, prevUninstall, prevRestart
-		loadLaunchAgent = prevLoadLaunchAgent
 		startDaemonProcess, stdinIsTerminal = prevSpawn, prevTerm
 	})
 	return h
@@ -983,6 +980,31 @@ func TestShouldHandOffToLaunchdLeavesForegroundRunsAlone(t *testing.T) {
 	os.Args = []string{"onwatch"}
 	if shouldHandOffToLaunchd(false, false) {
 		t.Error("no LaunchAgent installed: plain start must not hand off")
+	}
+}
+
+// A plain `onwatch` under an installed LaunchAgent restarts the job, the same
+// as a start without launchd replaces the running copy. It never leaves an
+// old daemon running while saying it started one.
+func TestLaunchdHandoffRestartsTheRunningJob(t *testing.T) {
+	isolateHome(t)
+	h := newAutostartHarness(t)
+
+	var err error
+	out := captureStdout(t, func() { err = handOffToLaunchd() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.restarts != 1 {
+		t.Fatalf("launchd restarts = %d, want 1", h.restarts)
+	}
+	if !strings.Contains(out, "restarted") {
+		t.Errorf("output = %q, want it to say onWatch was restarted", out)
+	}
+
+	h.restartErr = errors.New("kickstart failed")
+	if err := handOffToLaunchd(); err == nil || !strings.Contains(err.Error(), "kickstart failed") {
+		t.Errorf("err = %v, want the launchd failure", err)
 	}
 }
 

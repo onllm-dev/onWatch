@@ -267,7 +267,7 @@ func Restart() error {
 	if goos == "windows" {
 		return restartTask()
 	}
-	return ensureLaunchAgent(true)
+	return ensureLaunchAgent()
 }
 
 var (
@@ -367,19 +367,13 @@ func waitForLaunchAgent(oldPID, samples int) bool {
 	return false
 }
 
-// StartLaunchAgent hands off to launchd without killing an already running job.
-func StartLaunchAgent() error { return ensureLaunchAgent(false) }
-
-func ensureLaunchAgent(replace bool) error {
+func ensureLaunchAgent() error {
 	job, probeErr := probeLaunchAgent()
 	var err error
-	switch {
-	case probeErr == nil && !job.loaded:
+	if probeErr == nil && !job.loaded {
 		err = bootstrapLaunchAgent()
-	case probeErr != nil && !replace:
-		err = probeErr
-	default:
-		err = recoverLaunchAgent(replace, job.pid, probeErr)
+	} else {
+		err = recoverLaunchAgent(job.pid, probeErr)
 	}
 	if err != nil {
 		return fmt.Errorf("service: launchd recovery failed: %w; run onwatch service install or launchctl kickstart -k %s", err, service())
@@ -387,11 +381,8 @@ func ensureLaunchAgent(replace bool) error {
 	return nil
 }
 
-func recoverLaunchAgent(replace bool, oldPID int, probeErr error) error {
-	firstErr := kickstartLaunchAgent(replace)
-	if !replace {
-		oldPID = 0
-	}
+func recoverLaunchAgent(oldPID int, probeErr error) error {
+	firstErr := kickstartLaunchAgent(true)
 	// An unknown baseline can never prove replacement. Observe launchd, but
 	// use a fresh baseline before retrying rather than accepting the old PID.
 	if waitForLaunchAgent(oldPID, 13) && probeErr == nil {
@@ -401,7 +392,7 @@ func recoverLaunchAgent(replace bool, oldPID int, probeErr error) error {
 	if err != nil || !current.loaded {
 		return fmt.Errorf("cannot verify launchd job for retry (initial probe: %v; kickstart: %v; retry probe: %v)", probeErr, firstErr, err)
 	}
-	retryReplace := replace && (probeErr != nil || (oldPID != 0 && current.pid == oldPID))
+	retryReplace := probeErr != nil || (oldPID != 0 && current.pid == oldPID)
 	if probeErr != nil {
 		oldPID = current.pid
 	}

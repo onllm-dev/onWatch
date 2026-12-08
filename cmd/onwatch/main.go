@@ -119,6 +119,16 @@ func shouldHandOffToLaunchd(testMode, underLaunchd bool) bool {
 	return autostartInstalled()
 }
 
+// handOffToLaunchd restarts the LaunchAgent job, so a plain `onwatch` replaces
+// a running daemon just as it does without launchd.
+func handOffToLaunchd() error {
+	if err := autostartRestart(); err != nil {
+		return fmt.Errorf("restart via launchd: %w", err)
+	}
+	fmt.Println("onWatch restarted (managed by launchd)")
+	return nil
+}
+
 // hasFlag checks if a flag exists anywhere in os.Args[1:].
 func hasFlag(flag string) bool {
 	for _, arg := range os.Args[1:] {
@@ -789,11 +799,7 @@ func run() error {
 	// still takes over from a previous standalone instance.
 	underLaunchd := service.UnderSupervisor()
 	if shouldHandOffToLaunchd(testMode, underLaunchd) {
-		if err := loadLaunchAgent(); err != nil {
-			return fmt.Errorf("start via launchd: %w", err)
-		}
-		fmt.Println("onWatch is running (managed by launchd)")
-		return nil
+		return handOffToLaunchd()
 	}
 
 	// Memory tuning: GOMEMLIMIT triggers MADV_DONTNEED which actually shrinks RSS.

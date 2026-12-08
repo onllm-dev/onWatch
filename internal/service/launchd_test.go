@@ -267,28 +267,24 @@ func TestLaunchAgentAbsenceRequiresMissingServiceDiagnostic(t *testing.T) {
 }
 
 func TestInstalledUnloadedLaunchAgentBootstraps(t *testing.T) {
-	for _, start := range []func() error{StartLaunchAgent, Restart} {
-		t.Run("handoff", func(t *testing.T) {
-			withHome(t, t.TempDir())
-			f := installFake(t)
-			printRunning := launchdPrint
-			launchdPrint = func() ([]byte, error) {
-				if len(f.calls) == 0 {
-					return nil, errLaunchAgentAbsent
-				}
-				return printRunning()
-			}
-			if err := start(); err != nil {
-				t.Fatal(err)
-			}
-			path, err := PlistPath()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if calls := f.joined(); len(calls) != 1 || calls[0] != "launchctl bootstrap "+domain()+" "+path {
-				t.Fatalf("expected bootstrap only, got %v", calls)
-			}
-		})
+	withHome(t, t.TempDir())
+	f := installFake(t)
+	printRunning := launchdPrint
+	launchdPrint = func() ([]byte, error) {
+		if len(f.calls) == 0 {
+			return nil, errLaunchAgentAbsent
+		}
+		return printRunning()
+	}
+	if err := Restart(); err != nil {
+		t.Fatal(err)
+	}
+	path, err := PlistPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.joined(); len(calls) != 1 || calls[0] != "launchctl bootstrap "+domain()+" "+path {
+		t.Fatalf("expected bootstrap only, got %v", calls)
 	}
 }
 
