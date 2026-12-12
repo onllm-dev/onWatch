@@ -1376,7 +1376,7 @@ func (h *Handler) providerConfiguredFromConfig(provider string) (configured, nee
 	case "copilot":
 		return strings.TrimSpace(h.config.CopilotToken) != "", false
 	case "codex":
-		return strings.TrimSpace(h.config.CodexToken) != "", true
+		return strings.TrimSpace(h.config.CodexToken) != "" || h.config.CodexHasProfiles, true
 	case "antigravity":
 		return h.config.AntigravityEnabled, true
 	case "minimax":
