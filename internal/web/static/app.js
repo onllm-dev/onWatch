@@ -76,6 +76,7 @@
     const museGrid = document.getElementById("quota-grid-muse");
     if (museGrid) return "muse";
     if (document.getElementById("quota-grid-zenmux")) return "zenmux";
+    if (document.getElementById("quota-grid-litellm")) return "litellm";
     const commandCodeGrid = document.getElementById("quota-grid-commandcode");
     if (commandCodeGrid) return "commandcode";
     const alibabaGrid = document.getElementById("quota-grid-alibaba");
@@ -110,13 +111,13 @@
     return Boolean(account && !account.isDefault);
   }
   function shouldShowSessionsTable(provider = getCurrentProvider()) {
-    return provider !== "both" && provider !== "cursor" && provider !== "zenmux" && provider !== "api-integrations" && !isAccountsOverviewMode(provider) && !isNonDefaultAnthropicAccount(provider);
+    return provider !== "both" && provider !== "cursor" && provider !== "zenmux" && provider !== "litellm" && provider !== "api-integrations" && !isAccountsOverviewMode(provider) && !isNonDefaultAnthropicAccount(provider);
   }
   function shouldShowCyclesTable(provider = getCurrentProvider()) {
-    return provider !== "both" && provider !== "zenmux" && provider !== "api-integrations";
+    return provider !== "both" && provider !== "zenmux" && provider !== "litellm" && provider !== "api-integrations";
   }
   function shouldShowOverviewTable(provider = getCurrentProvider()) {
-    return provider !== "both" && provider !== "gemini" && provider !== "zenmux" && provider !== "api-integrations";
+    return provider !== "both" && provider !== "gemini" && provider !== "zenmux" && provider !== "litellm" && provider !== "api-integrations";
   }
   function getBothViewProviders() {
     const tabs = document.querySelectorAll("#provider-tabs .provider-tab[data-provider]");
@@ -3732,7 +3733,7 @@
           }
         }
       });
-      document.querySelectorAll(".zenmux-countdown[data-reset-at]").forEach((el) => {
+      document.querySelectorAll(".zenmux-countdown[data-reset-at], .litellm-countdown[data-reset-at]").forEach((el) => {
         const seconds = Math.floor((new Date(el.dataset.resetAt).getTime() - Date.now()) / 1e3);
         if (seconds > 0) {
           el.textContent = formatDuration(seconds);
@@ -4458,6 +4459,52 @@
       info.textContent = parts.join(" | ");
     }
   }
+  function litellmCardsHTML(quotas) {
+    if (!Array.isArray(quotas) || quotas.length === 0) return '<p class="insight-text">No LiteLLM data available yet.</p>';
+    const usd = (v) => typeof v === "number" && Number.isFinite(v) ? "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "Unknown";
+    return quotas.map((q) => {
+      const hasPercent = typeof q.utilization === "number" && Number.isFinite(q.utilization);
+      const shown = hasPercent && typeof q.cardPercent === "number" ? q.cardPercent : q.utilization;
+      const pct = hasPercent ? shown.toFixed(1) + "% " + (q.cardLabel || "Used") : "No budget";
+      const fraction = hasPercent ? usd(q.used) + " / " + usd(q.limit) : usd(q.used) + " spent";
+      const barPercent = hasPercent ? Math.max(0, Math.min(shown, 100)) : 0;
+      const bar = hasPercent ? `<div class="progress-wrapper"><div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${barPercent}"><div class="progress-fill" data-status="${getQuotaStatus(q.utilization)}" style="width:${barPercent}%"></div></div></div>` : "";
+      const seconds = q.resetsAt ? Math.floor((new Date(q.resetsAt).getTime() - Date.now()) / 1e3) : 0;
+      const reset = seconds > 0 ? `<span class="reset-time" data-reset-at="${escapeHTML(q.resetsAt)}">${escapeHTML(formatResetTime(q.resetsAt))}</span>` : "";
+      const countdown = seconds > 0 ? `<span class="countdown litellm-countdown" data-reset-at="${escapeHTML(q.resetsAt)}">${escapeHTML(formatDuration(seconds))}</span>` : "";
+      const details = [];
+      if (hasPercent && typeof q.remaining === "number") details.push(usd(q.remaining) + " remaining");
+      if (q.budgetDuration) details.push("Resets every " + q.budgetDuration);
+      return `<article class="quota-card" data-quota="${escapeHTML(q.name)}"><header class="card-header"><h2 class="quota-title">${escapeHTML(q.displayName || q.name)}</h2>${countdown}</header><div class="progress-stats"><span class="usage-percent">${escapeHTML(pct)}</span><span class="usage-fraction">${escapeHTML(fraction)}</span></div>${bar}<footer class="card-footer"><span>${escapeHTML(details.join(" | "))}</span>${reset}</footer></article>`;
+    }).join("");
+  }
+  function renderLiteLLMCards(data, containerId) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = litellmCardsHTML(data.quotas);
+    const info = document.getElementById("litellm-key-info");
+    if (info) {
+      const parts = [];
+      if (data.keyAlias) parts.push("Key: " + data.keyAlias);
+      if (data.keyName) parts.push(data.keyName);
+      if (data.blocked) parts.push("Blocked by the proxy");
+      info.textContent = parts.join(" | ");
+    }
+  }
+  function litellmHistoryDatasets(rows, range) {
+    const configs = [
+      { name: "key_budget", label: "Key Budget", color: "#0D9488" },
+      { name: "team_budget", label: "Team Budget", color: "#F59E0B" }
+    ];
+    return configs.filter((c) => rows.some((row) => (row.quotas || []).some((q) => q.name === c.name && typeof q.utilization === "number"))).map((c) => {
+      const points = rows.map((row) => {
+        const q = (row.quotas || []).find((v) => v.name === c.name);
+        return { x: new Date(row.capturedAt), y: q && typeof q.utilization === "number" ? q.utilization : null };
+      });
+      const processed = processDataWithGaps(points, range);
+      return { label: c.label, data: processed.data, borderColor: c.color, fill: false, tension: 0, borderWidth: 2, pointRadius: processed.pointRadii, spanGaps: false, hidden: State.hiddenQuotas.has(c.name) };
+    });
+  }
   function zenmuxUsageNumber(value) {
     if (value == null) return "Unknown";
     const parts = String(value).split(".");
@@ -5154,6 +5201,8 @@
           }
         } else if (provider === "zenmux") {
           renderZenmuxCards(data, "quota-grid-zenmux");
+        } else if (provider === "litellm") {
+          renderLiteLLMCards(data, "quota-grid-litellm");
         } else if (provider === "commandcode") {
           if (data.quotas) {
             const container = document.getElementById("quota-grid-commandcode");
@@ -6082,7 +6131,7 @@
       defaultDatasets = [];
     } else if (provider === "ollama") {
       defaultDatasets = [];
-    } else if (provider === "zenmux" || provider === "commandcode") {
+    } else if (provider === "zenmux" || provider === "commandcode" || provider === "litellm") {
       defaultDatasets = [];
     } else if (provider === "alibaba") {
       defaultDatasets = [];
@@ -6851,8 +6900,8 @@
         recordChartRendered(provider, range);
         return;
       }
-      if (provider === "zenmux") {
-        State.chart.data.datasets = zenmuxHistoryDatasets(historyRows, range);
+      if (provider === "zenmux" || provider === "litellm") {
+        State.chart.data.datasets = provider === "zenmux" ? zenmuxHistoryDatasets(historyRows, range) : litellmHistoryDatasets(historyRows, range);
         updateTimeScale(State.chart, range);
         State.chartYMax = computeYMax(State.chart.data.datasets, State.chart);
         State.chart.options.scales.y.max = State.chartYMax;
@@ -7044,6 +7093,7 @@
     muse: "Muse",
     commandcode: "Command Code",
     zenmux: "Zenmux",
+    litellm: "LiteLLM",
     alibaba: "Alibaba Token Plan",
     "api-integrations": "API Integrations",
     openrouter: "OpenRouter",
@@ -7131,7 +7181,7 @@
       }).filter(Boolean);
     }
     if (!Array.isArray(payload.quotas)) return [];
-    if (provider === "zenmux") return payload.quotas;
+    if (provider === "zenmux" || provider === "litellm") return payload.quotas;
     const rawQuotas = provider === "codex" ? filterCodexQuotasForPlan(payload.quotas, payload.planType || State.codexPlanType) : sortQuotaEntriesForProvider(payload.quotas, provider);
     return rawQuotas.map((quota) => {
       const percent = quota.cardPercent != null ? quota.cardPercent : quota.usagePercent != null ? quota.usagePercent : quota.utilization != null ? quota.utilization : quota.percent ?? 0;
@@ -7378,6 +7428,7 @@
   }
   function renderProviderKPIHTML(quotas, provider) {
     if (provider === "zenmux") return zenmuxCardsHTML(quotas);
+    if (provider === "litellm") return litellmCardsHTML(quotas);
     if (!Array.isArray(quotas) || quotas.length === 0) {
       return '<p class="insight-text">No KPI data available yet.</p>';
     }
@@ -7818,6 +7869,7 @@
   }
   function buildProviderCardDatasets(provider, rows, range) {
     if (provider === "zenmux") return zenmuxHistoryDatasets(rows, range);
+    if (provider === "litellm") return litellmHistoryDatasets(rows, range);
     const style = getComputedStyle(document.documentElement);
     if (provider === "synthetic") {
       return buildFixedDatasetsForRows(rows, range, [
@@ -10830,6 +10882,7 @@
     muse: "Muse",
     commandcode: "Command Code",
     zenmux: "Zenmux",
+    litellm: "LiteLLM",
     alibaba: "Alibaba",
     moonshot: "Moonshot",
     deepseek: "DeepSeek",
@@ -11502,6 +11555,14 @@
         { id: "api_key", label: "Management API Key", type: "password", placeholder: "Not configured", hint: "Overrides ZENMUX_MANAGEMENT_API_KEY. Changes apply immediately.", sensitive: true }
       ]
     },
+    litellm: {
+      title: "LiteLLM",
+      desc: "Track the spend of a LiteLLM proxy virtual key against its budget, and its team budget when the key belongs to a team. Polls the proxy management API only, so it spends nothing.",
+      fields: [
+        { id: "api_key", label: "Virtual Key", type: "password", placeholder: "Not configured", hint: "A virtual key (sk-...) from /key/generate. The proxy master key has no budget. Overrides LITELLM_PROXY_API_KEY. Changes apply immediately.", sensitive: true },
+        { id: "base_url", label: "Proxy URL", type: "text", placeholder: "http://localhost:4000", hint: "Address of the LiteLLM proxy, with or without /v1. Overrides LITELLM_PROXY_API_BASE." }
+      ]
+    },
     commandcode: {
       title: "Command Code",
       desc: "Configure Command Code credit and rate-limit tracking. Auto-detected from the Command Code CLI login (or the pi / OMP auth store) when no key is set. Changes take effect after daemon restart.",
@@ -12108,7 +12169,7 @@
         if (!State.providerSettings) State.providerSettings = {};
         State.providerSettings[providerKey] = provData;
       }
-      if (restartNeeded && (providerKey === "opencode" || providerKey === "mistral")) restartNeeded = false;
+      if (restartNeeded && (providerKey === "opencode" || providerKey === "mistral" || providerKey === "litellm")) restartNeeded = false;
       const savedMsg = !anyChange ? "Settings saved." : restartNeeded ? "Settings saved. Restart daemon to apply changes." : "Settings saved. Changes apply automatically - no restart needed.";
       if (providerKey === "codex") syncCodexAutoStartBadges();
       showSettingsFeedback(feedbackEl, savedMsg, "success");

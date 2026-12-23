@@ -644,6 +644,11 @@ func (h *Handler) buildMenubarProviders(settings *menubar.Settings, includeHidde
 		payload, readOK, hasData := h.buildZenmuxCurrentOK(context.Background())
 		add(h.menubarResolveCard("zenmux", resolveProviderTabLabel("zenmux", labels), "", payload, readOK, hasData, normalized.WarningPercent, normalized.CriticalPercent, nil))
 	}
+	if h.config != nil && h.config.HasProvider("litellm") && h.providerDashboardVisible("litellm", visibility) {
+		attempted["litellm"] = struct{}{}
+		payload, readOK, hasData := h.buildLiteLLMCurrentOK()
+		add(h.menubarResolveCard("litellm", resolveProviderTabLabel("litellm", labels), "", payload, readOK, hasData, normalized.WarningPercent, normalized.CriticalPercent, nil))
+	}
 	if h.config != nil && h.config.HasProvider("muse") && h.providerDashboardVisible("muse", visibility) {
 		attempted["muse"] = struct{}{}
 		payload, readOK, hasData := h.buildMuseCurrentOK()
