@@ -191,6 +191,10 @@
             <div id="zenmux-usage-results"></div>
             <div id="zenmux-endpoint-results"></div>
         </section>
+        {{else if eq .CurrentProvider "litellm"}}
+        <!-- LiteLLM proxy key and team budget cards (dynamically populated by JS) -->
+        <p class="insight-text" id="litellm-key-info"></p>
+        <div class="quota-grid" id="quota-grid-litellm" data-provider="litellm"></div>
         {{else if eq .CurrentProvider "commandcode"}}
         <!-- Command Code quota cards (dynamically populated by JS) -->
         <div class="quota-grid" id="quota-grid-commandcode" data-provider="commandcode"></div>
@@ -395,7 +399,7 @@
 
         {{/* On provider pages the chart and the insights share a row on wide
              screens (chart 2/3, insights 1/3) and stack below that. */}}
-        {{$split := and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "api-integrations")}}
+        {{$split := and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "litellm") (ne .CurrentProvider "api-integrations")}}
         {{if $split}}<div class="overview-split">{{end}}
         {{if eq .CurrentProvider "api-integrations"}}
         <div class="api-integrations-insights-panels">
@@ -429,7 +433,7 @@
                 </div>
             </section>
         </div>
-        {{else if and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux")}}
+        {{else if and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "litellm")}}
         <section class="insights-panel">
             <header class="section-header">
                 <h3 class="section-title">
@@ -556,7 +560,7 @@
         </section>
         {{end}}
 
-        {{if and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "api-integrations") (ne .CurrentProvider "cursor") (ne .CurrentProvider "opencode") (ne .CurrentProvider "mistral") (ne .CurrentProvider "ollama") (ne .CurrentProvider "muse") (ne .CurrentProvider "commandcode") (ne .CurrentProvider "alibaba")}}
+        {{if and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "litellm") (ne .CurrentProvider "api-integrations") (ne .CurrentProvider "cursor") (ne .CurrentProvider "opencode") (ne .CurrentProvider "mistral") (ne .CurrentProvider "ollama") (ne .CurrentProvider "muse") (ne .CurrentProvider "commandcode") (ne .CurrentProvider "alibaba")}}
         <section class="sessions-section" id="sessions-section">
             <header class="section-header">
                 <h3 class="section-title">
@@ -663,7 +667,7 @@
         </section>
         {{end}}
 
-        {{if and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "api-integrations")}}
+        {{if and (ne .CurrentProvider "both") (ne .CurrentProvider "zenmux") (ne .CurrentProvider "litellm") (ne .CurrentProvider "api-integrations")}}
         <section class="cycles-section" id="cycles-section">
             <header class="section-header">
                 <h3 class="section-title">
