@@ -151,6 +151,11 @@ type Config struct {
 	ZenmuxManagementAPIKey string // ZENMUX_MANAGEMENT_API_KEY
 	ZenmuxDisabled         bool   // explicit ZENMUX_ENABLED=false
 
+	// LiteLLM proxy: a virtual key's budget and its team's budget.
+	LiteLLMAPIKey   string // LITELLM_PROXY_API_KEY / LITELLM_API_KEY
+	LiteLLMBaseURL  string // LITELLM_PROXY_API_BASE / LITELLM_API_BASE (default http://localhost:4000)
+	LiteLLMDisabled bool   // explicit LITELLM_ENABLED=false
+
 	// Alibaba Cloud Model Studio Token Plan provider (browser session cookies)
 	AlibabaCookies     string // ALIBABA_COOKIES (Cookie header or Netscape cookies.txt text)
 	AlibabaCookiesFile string // ALIBABA_COOKIES_FILE (path to a cookie export, loaded in main)
@@ -363,6 +368,11 @@ var onwatchEnvKeys = []string{
 	"COMMANDCODE_AUTH_PATH",
 	"ZENMUX_MANAGEMENT_API_KEY",
 	"ZENMUX_ENABLED",
+	"LITELLM_PROXY_API_KEY",
+	"LITELLM_API_KEY",
+	"LITELLM_PROXY_API_BASE",
+	"LITELLM_API_BASE",
+	"LITELLM_ENABLED",
 	"ALIBABA_COOKIES",
 	"ALIBABA_COOKIES_FILE",
 	"ALIBABA_REGION",
@@ -626,6 +636,12 @@ func loadFromEnvAndFlags(flags *flagValues) (*Config, error) {
 
 	cfg.ZenmuxManagementAPIKey = strings.TrimSpace(os.Getenv("ZENMUX_MANAGEMENT_API_KEY"))
 	cfg.ZenmuxDisabled = strings.EqualFold(strings.TrimSpace(os.Getenv("ZENMUX_ENABLED")), "false")
+
+	// LiteLLM proxy. The LITELLM_PROXY_* names are the ones the LiteLLM SDK
+	// reads for its litellm_proxy provider; the shorter names are fallbacks.
+	cfg.LiteLLMAPIKey = firstNonEmptyEnv("LITELLM_PROXY_API_KEY", "LITELLM_API_KEY")
+	cfg.LiteLLMBaseURL = firstNonEmptyEnv("LITELLM_PROXY_API_BASE", "LITELLM_API_BASE")
+	cfg.LiteLLMDisabled = strings.EqualFold(strings.TrimSpace(os.Getenv("LITELLM_ENABLED")), "false")
 
 	// Alibaba Token Plan provider (browser session cookies). The cookies file is
 	// read in main when the default account is seeded, so a missing file does
@@ -976,6 +992,9 @@ func (c *Config) availableProvidersLocked() []string {
 	if c.hasProviderLocked("zenmux") {
 		providers = append(providers, "zenmux")
 	}
+	if c.hasProviderLocked("litellm") {
+		providers = append(providers, "litellm")
+	}
 	if c.hasProviderLocked("mistral") {
 		providers = append(providers, "mistral")
 	}
@@ -1050,6 +1069,8 @@ func (c *Config) hasProviderLocked(name string) bool {
 		return !c.CommandCodeDisabled && (c.CommandCodeAPIKey != "" || c.CommandCodeEnabled)
 	case "zenmux":
 		return !c.ZenmuxDisabled && strings.TrimSpace(c.ZenmuxManagementAPIKey) != ""
+	case "litellm":
+		return !c.LiteLLMDisabled && strings.TrimSpace(c.LiteLLMAPIKey) != ""
 	case "alibaba":
 		// Cookies (inline or file) or an explicit ALIBABA_ENABLED=true start the
 		// provider; only an explicit opt-out disables it.
@@ -1123,6 +1144,9 @@ func (c *Config) hasMultipleProvidersLocked() bool {
 		count++
 	}
 	if c.hasProviderLocked("zenmux") {
+		count++
+	}
+	if c.hasProviderLocked("litellm") {
 		count++
 	}
 	if c.hasProviderLocked("mistral") {
@@ -1229,6 +1253,12 @@ func (c *Config) String() string {
 		fmt.Fprintln(&sb, "  ZenmuxManagementAPIKey: (set),")
 	} else {
 		fmt.Fprintln(&sb, "  ZenmuxManagementAPIKey: (not set),")
+	}
+	fmt.Fprintf(&sb, "  LiteLLMAPIKey: %s,\n", redactAPIKey(c.LiteLLMAPIKey, ""))
+	if c.LiteLLMBaseURL != "" {
+		// The address may carry credentials, which the client rejects but
+		// String must not print either.
+		fmt.Fprintln(&sb, "  LiteLLMBaseURL: (set),")
 	}
 	fmt.Fprintf(&sb, "  CommandCodeAPIKey: %s,\n", redactAPIKey(c.CommandCodeAPIKey, ""))
 	if c.CommandCodeAutoToken {
@@ -1441,4 +1471,15 @@ func parseAnthropicConfigDirs(raw string) []string {
 		}
 	}
 	return dirs
+}
+
+// firstNonEmptyEnv returns the first of the named variables that is set to a
+// non-blank value, trimmed.
+func firstNonEmptyEnv(names ...string) string {
+	for _, name := range names {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value
+		}
+	}
+	return ""
 }

@@ -2256,6 +2256,16 @@ func run() error {
 		return ag, nil
 	})
 
+	agentMgr.RegisterFactory("litellm", func() (agent.AgentRunner, error) {
+		snapshot := cfg.Snapshot()
+		if !snapshot.HasProvider("litellm") {
+			return nil, fmt.Errorf("litellm: set a virtual key in Settings -> Providers")
+		}
+		ag := agent.NewLiteLLMAgent(api.NewLiteLLMClient(snapshot.LiteLLMBaseURL, snapshot.LiteLLMAPIKey), db, snapshot.PollInterval, logger, notifier)
+		ag.SetPollingCheck(func() bool { return isPollingEnabled("litellm") })
+		return ag, nil
+	})
+
 	if apiIntegrationsAg != nil {
 		agentMgr.RegisterFactory("api_integrations", func() (agent.AgentRunner, error) { return apiIntegrationsAg, nil })
 	}
@@ -2317,7 +2327,7 @@ func run() error {
 
 	// Start configured agents through the manager.
 	startedAny := false
-	for _, providerKey := range []string{"synthetic", "zai", "anthropic", "copilot", "codex", "antigravity", "minimax", "openrouter", "gemini", "cursor", "grok", "kimi", "moonshot", "deepseek", "opencode", "mistral", "ollama", "muse", "commandcode", "zenmux", "alibaba"} {
+	for _, providerKey := range []string{"synthetic", "zai", "anthropic", "copilot", "codex", "antigravity", "minimax", "openrouter", "gemini", "cursor", "grok", "kimi", "moonshot", "deepseek", "opencode", "mistral", "ollama", "muse", "commandcode", "zenmux", "litellm", "alibaba"} {
 		if !isPollingEnabled(providerKey) {
 			continue
 		}
@@ -3005,6 +3015,9 @@ func printHelp() {
 	fmt.Println("  COMMANDCODE_AUTH_PATH   Override the commandcode auth.json path")
 	fmt.Println("  ZENMUX_MANAGEMENT_API_KEY  Zenmux Management API Key for subscription quota")
 	fmt.Println("  ZENMUX_ENABLED          Set false to disable Zenmux polling")
+	fmt.Println("  LITELLM_PROXY_API_KEY   LiteLLM proxy virtual key for key and team budgets")
+	fmt.Println("  LITELLM_PROXY_API_BASE  LiteLLM proxy address (default: http://localhost:4000)")
+	fmt.Println("  LITELLM_ENABLED         Set false to disable LiteLLM polling")
 	fmt.Println("  CODEX_HOME              Optional Codex auth directory (uses CODEX_HOME/auth.json)")
 	fmt.Println("  ONWATCH_POLL_INTERVAL   Polling interval in seconds")
 	fmt.Println("  ONWATCH_PORT            Dashboard HTTP port")

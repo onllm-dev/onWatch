@@ -52,6 +52,8 @@ func defaultProviderTabLabel(key string) string {
 		return "Command Code"
 	case "zenmux":
 		return "Zenmux"
+	case "litellm":
+		return "LiteLLM"
 	case "alibaba":
 		return "Alibaba"
 	case "moonshot":

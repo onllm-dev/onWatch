@@ -1326,6 +1326,7 @@ func providerCatalog() []providerCatalogItem {
 		{Key: "muse", Name: "Muse", Description: "Meta Muse coding-plan quota tracking", AutoDetectable: true},
 		{Key: "commandcode", Name: "Command Code", Description: "Command Code credit and rate-limit tracking", AutoDetectable: true},
 		{Key: "zenmux", Name: "Zenmux", Description: "Zenmux subscription quota tracking"},
+		{Key: "litellm", Name: "LiteLLM", Description: "LiteLLM proxy virtual key and team budget tracking"},
 		{Key: "alibaba", Name: "Alibaba Token Plan", Description: "Alibaba Cloud Model Studio Token Plan usage tracking (browser cookies)"},
 	}
 }
@@ -1410,6 +1411,8 @@ func (h *Handler) providerConfiguredFromConfig(provider string) (configured, nee
 		return h.config.MuseEnabled || strings.TrimSpace(h.config.MuseAPIKey) != "", true
 	case "zenmux":
 		return !h.config.ZenmuxDisabled && strings.TrimSpace(h.config.ZenmuxManagementAPIKey) != "", false
+	case "litellm":
+		return !h.config.LiteLLMDisabled && strings.TrimSpace(h.config.LiteLLMAPIKey) != "", false
 	case "commandcode":
 		// COMMANDCODE_ENABLED=false is an explicit opt-out and wins over
 		// everything, including a key that is present in the environment.
@@ -1736,6 +1739,9 @@ func applyProviderConfig(dst, src *config.Config) {
 	dst.CommandCodeBaseURL = src.CommandCodeBaseURL
 	dst.ZenmuxManagementAPIKey = src.ZenmuxManagementAPIKey
 	dst.ZenmuxDisabled = src.ZenmuxDisabled
+	dst.LiteLLMAPIKey = src.LiteLLMAPIKey
+	dst.LiteLLMBaseURL = src.LiteLLMBaseURL
+	dst.LiteLLMDisabled = src.LiteLLMDisabled
 	dst.AlibabaCookies = src.AlibabaCookies
 	dst.AlibabaCookiesFile = src.AlibabaCookiesFile
 	dst.AlibabaRegion = src.AlibabaRegion
@@ -2087,6 +2093,15 @@ func applyProviderSettingsLocked(st *store.Store, cfg *config.Config, logger *sl
 	if s := provSettings["zenmux"]; s != nil {
 		applySecret(&cfg.ZenmuxManagementAPIKey, s, "api_key")
 	}
+	// LiteLLM: virtual key plus optional proxy address.
+	if s := provSettings["litellm"]; s != nil {
+		applySecret(&cfg.LiteLLMAPIKey, s, "api_key")
+		if base, _ := s["base_url"].(string); strings.TrimSpace(base) != "" {
+			setString(&cfg.LiteLLMBaseURL, strings.TrimSpace(base))
+		} else if providerSettingIsCleared(s, "base_url") {
+			setString(&cfg.LiteLLMBaseURL, "")
+		}
+	}
 	// Command Code: API key plus optional base URL override.
 	if s := provSettings["commandcode"]; s != nil {
 		if key, _ := s["api_key"].(string); strings.TrimSpace(key) != "" {
@@ -2366,6 +2381,7 @@ var providerRuntimeRestartable = map[string]bool{
 	"opencode": true,
 	"mistral":  true,
 	"zenmux":   true,
+	"litellm":  true,
 }
 
 // providerSettingsNeedRestart reports which providers in a saved
@@ -2739,6 +2755,8 @@ func (h *Handler) Current(w http.ResponseWriter, r *http.Request) {
 		h.currentCommandCode(w, r)
 	case "zenmux":
 		respondJSON(w, http.StatusOK, h.buildZenmuxCurrent(r.Context()))
+	case "litellm":
+		respondJSON(w, http.StatusOK, h.buildLiteLLMCurrent())
 	case "alibaba":
 		h.currentAlibaba(w, r)
 	default:
@@ -3260,6 +3278,9 @@ func (h *Handler) currentBoth(w http.ResponseWriter, r *http.Request) {
 	if h.config.HasProvider("zenmux") && providerTelemetryEnabled(visibility, "zenmux") {
 		response["zenmux"] = h.buildZenmuxCurrent(r.Context())
 	}
+	if h.config.HasProvider("litellm") && providerTelemetryEnabled(visibility, "litellm") {
+		response["litellm"] = h.buildLiteLLMCurrent()
+	}
 	if h.config.HasProvider("alibaba") && providerTelemetryEnabled(visibility, "alibaba") {
 		alibabaAccounts := h.alibabaUsageAccounts()
 		originalCount := len(alibabaAccounts)
@@ -3695,6 +3716,8 @@ func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
 		h.historyCommandCode(w, r)
 	case "zenmux":
 		h.historyZenmux(w, r)
+	case "litellm":
+		h.historyLiteLLM(w, r)
 	case "alibaba":
 		h.historyAlibaba(w, r)
 	default:
@@ -4263,6 +4286,15 @@ func (h *Handler) historyBoth(w http.ResponseWriter, r *http.Request) {
 			historyErrors["zenmux"] = "history read failed"
 		} else {
 			response["zenmux"] = rows
+		}
+	}
+
+	if h.config.HasProvider("litellm") && providerTelemetryEnabled(visibility, "litellm") && h.store != nil {
+		snaps, err := h.store.QueryLiteLLMChartRange(start, now)
+		if err != nil {
+			historyErrors["litellm"] = "history read failed"
+		} else {
+			response["litellm"] = litellmHistoryRows(snaps)
 		}
 	}
 

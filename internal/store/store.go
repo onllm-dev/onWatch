@@ -1002,6 +1002,14 @@ func (s *Store) createTables() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_zenmux_snapshots_captured ON zenmux_snapshots(captured_at);
 
+		-- LiteLLM proxy key and team budget snapshots
+		CREATE TABLE IF NOT EXISTS litellm_snapshots (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			captured_at TEXT NOT NULL,
+			payload TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_litellm_snapshots_captured ON litellm_snapshots(captured_at);
+
 		-- Command Code tables
 		CREATE TABLE IF NOT EXISTS commandcode_snapshots (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -269,6 +269,7 @@ func (m *Metrics) Scrape(s *store.Store, pollInterval time.Duration) {
 	m.accountInfo.Reset()
 
 	m.scrapeZenmux(s, staleThreshold)
+	m.scrapeLiteLLM(s, staleThreshold)
 	m.scrapeMistral(s, staleThreshold)
 	m.scrapeAnthropic(s, staleThreshold)
 	m.scrapeCodex(s, staleThreshold)

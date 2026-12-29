@@ -246,7 +246,7 @@ var pollErrorClasses = []pollErrorClass{
 		api.ErrMiniMaxNetworkError, api.ErrMoonshotNetworkError, api.ErrMuseNetworkError,
 		api.ErrOllamaNetworkError, api.ErrOpenCodeNetworkError, api.ErrOpenRouterNetworkError,
 		api.ErrZaiNetworkError, api.ErrCommandCodeNetworkError, api.ErrZenmuxNetwork,
-		api.ErrAlibabaNetwork,
+		api.ErrAlibabaNetwork, api.ErrLiteLLMNetwork,
 	}},
 	{PollOutcomeAuth, []error{
 		api.ErrUnauthorized, api.ErrAnthropicUnauthorized, api.ErrAnthropicForbidden,
@@ -258,7 +258,7 @@ var pollErrorClasses = []pollErrorClass{
 		api.ErrMuseUnauthorized, api.ErrOllamaUnauthorized, api.ErrOpenCodeUnauthorized,
 		api.ErrOpenCodeForbidden, api.ErrOpenRouterUnauthorized, api.ErrZaiUnauthorized,
 		api.ErrMistralAuth, api.ErrCommandCodeUnauthorized, api.ErrZenmuxUnauthorized, api.ErrCodexRefreshTokenInvalid,
-		api.ErrAlibabaUnauthorized, api.ErrAlibabaMissingCookies,
+		api.ErrAlibabaUnauthorized, api.ErrAlibabaMissingCookies, api.ErrLiteLLMUnauthorized, api.ErrLiteLLMNoBudget,
 		api.ErrCodexRefreshTokenReused, api.ErrOAuthInvalidGrant,
 	}},
 	{PollOutcomeRateLimit, []error{
@@ -266,7 +266,7 @@ var pollErrorClasses = []pollErrorClass{
 		api.ErrDeepSeekRateLimited, api.ErrKimiRateLimited, api.ErrMoonshotRateLimited,
 		api.ErrMuseRateLimited, api.ErrOllamaRateLimited, api.ErrOpenRouterRateLimited,
 		api.ErrCommandCodeRateLimited, api.ErrZenmuxRateLimited,
-		api.ErrAlibabaRateLimited,
+		api.ErrAlibabaRateLimited, api.ErrLiteLLMRateLimited,
 	}},
 	{PollOutcomeParse, []error{
 		api.ErrInvalidResponse, api.ErrAnthropicInvalidResponse, api.ErrCodexInvalidResponse,
@@ -276,7 +276,7 @@ var pollErrorClasses = []pollErrorClass{
 		api.ErrMuseInvalidResponse, api.ErrOllamaInvalidResponse, api.ErrOpenCodeInvalidResponse,
 		api.ErrOpenCodeParseFailed, api.ErrOpenRouterInvalidResponse, api.ErrZaiInvalidResponse,
 		api.ErrMistralParse, api.ErrCommandCodeInvalidResponse, api.ErrZenmuxInvalidResponse,
-		api.ErrAlibabaInvalidResponse,
+		api.ErrAlibabaInvalidResponse, api.ErrLiteLLMInvalidResponse,
 	}},
 	{PollOutcomeUpstream, []error{
 		api.ErrServerError, api.ErrAnthropicServerError, api.ErrCodexServerError,
@@ -286,6 +286,7 @@ var pollErrorClasses = []pollErrorClass{
 		api.ErrMoonshotServerError, api.ErrMuseServerError, api.ErrOllamaServerError,
 		api.ErrOpenCodeServerError, api.ErrOpenRouterServerError, api.ErrZaiServerError,
 		api.ErrZaiAPIError, api.ErrCommandCodeServerError, api.ErrAlibabaServerError,
+		api.ErrLiteLLMServerError,
 	}},
 }
 
