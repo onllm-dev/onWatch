@@ -205,6 +205,38 @@ func TestUpdateSettings_UnchangedFullPayloadDoesNotRestart(t *testing.T) {
 	}
 }
 
+// The dashboard sends provider visibility even when only the display mode changes.
+func TestUpdateSettings_CodexSavedProfilesPolling(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("OPENCODE_HOME", t.TempDir())
+	t.Setenv("CODEX_TOKEN", "")
+
+	for _, polling := range []bool{true, false} {
+		t.Run(fmt.Sprintf("polling=%t", polling), func(t *testing.T) {
+			cfg := &config.Config{CodexHasProfiles: true}
+			h, _, controller := newReconcileHandler(t, cfg, map[string]bool{"codex": true})
+			body := fmt.Sprintf(`{
+				"provider_settings":{"global":{"display_mode":"available"}},
+				"provider_visibility":{"codex":{"polling":%t,"dashboard":true}}
+			}`, polling)
+			req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			h.UpdateSettings(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 body=%s", rr.Code, rr.Body.String())
+			}
+			if polling && containsString(controller.stopped, "codex") {
+				t.Fatal("display-only save stopped Codex with saved profiles")
+			}
+			if got := controller.IsRunning("codex"); got != polling {
+				t.Fatalf("Codex running = %t, want %t", got, polling)
+			}
+		})
+	}
+}
+
 // Codex always resends profiles_dir; a save that does not change it must not
 // restart the (shared-instance) Codex agent, and Codex is not runtime
 // restartable anyway.
