@@ -244,6 +244,7 @@ const State = {
 Object.assign(globalThis, {
   State,
   accountOverviewCardHTML,
+  chartStaleMark,
   closeModal,
   closeProviderSettingsModal,
   fetchCodexUsage,
