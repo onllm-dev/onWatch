@@ -14,7 +14,9 @@ function goDefaultLabels() {
   const src = read('dashboard_tabs.go');
   const start = src.indexOf('func defaultProviderTabLabel(');
   const body = src.slice(start, src.indexOf('\n}\n', start));
-  return Object.fromEntries([...body.matchAll(/case "([^"]+)":\s*\n\s*return "([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  return Object.fromEntries(
+    [...body.matchAll(/case "([^"]+)":\s*\n\s*return "([^"]*)"/g)].map((m) => [m[1], m[2]]),
+  );
 }
 
 // The entries of a top-level `const <name> = { key: 'Label', ... };` in legacy.js.
@@ -23,7 +25,9 @@ function jsObjectLiteral(name) {
   const start = src.indexOf(`const ${name} = {`);
   if (start < 0) throw new Error(`no ${name} in legacy.js`);
   const body = src.slice(start, src.indexOf('\n};', start));
-  return Object.fromEntries([...body.matchAll(/^\s*'?([\w-]+)'?:\s*'([^']*)',?\s*$/gm)].map((m) => [m[1], m[2]]));
+  return Object.fromEntries(
+    [...body.matchAll(/^\s*'?([\w-]+)'?:\s*'([^']*)',?\s*$/gm)].map((m) => [m[1], m[2]]),
+  );
 }
 
 describe('default provider tab labels', () => {

@@ -84,6 +84,8 @@ make lint                 # go fmt + go vet
 make coverage             # HTML coverage report
 ```
 
+The dashboard JS is not covered by `make lint`: it is linted and formatted with Biome, `cd internal/web/frontend && npm run lint` / `npm run format`, which CI and `./app.sh --test-frontend` also run.
+
 ---
 
 ## Versioning

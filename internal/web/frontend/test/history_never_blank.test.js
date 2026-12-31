@@ -3,12 +3,12 @@
 // empty array is a real empty range and clears it.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  State,
   addElement,
   existingChart,
   fetchHistory,
   quietWarnings,
   resetDashboard,
+  State,
   stubFetch,
 } from './dashboard.js';
 

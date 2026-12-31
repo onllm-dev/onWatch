@@ -297,9 +297,9 @@ do_test() {
     info "Dashboard JS tests are opt-in: run ./app.sh --test-frontend (needs node >= 22.12)."
 }
 
-# The dashboard JS tests live in internal/web/frontend and are not Go tests. They
-# are opt-in (--test-frontend, and do_release) because npm installs and runs
-# packages as the invoking user, with access to the Keychain, ~/.claude and
+# The dashboard JS (lint with biome, tests with vitest) lives in internal/web/frontend
+# and is not Go. It is opt-in (--test-frontend, and do_release) because npm installs
+# and runs packages as the invoking user, with access to the Keychain, ~/.claude and
 # provider API keys; --test must stay Go only. This path is deliberate, so a
 # missing or too-old node is an error rather than a silent skip. The node check
 # also rejects a node that does not run (e.g. a mise shim with no version set).
@@ -308,21 +308,25 @@ do_js_test() {
     local node_ok='const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1)'
 
     if ! command -v npm &>/dev/null || ! command -v node &>/dev/null; then
-        error "The dashboard JS tests need npm and node >= 22.12, but one is missing."
+        error "The dashboard JS lint and tests need npm and node >= 22.12, but one is missing."
         return 1
     fi
     if ! node -e "$node_ok" 2>/dev/null; then
-        error "The dashboard JS tests need node >= 22.12 (found $(node --version 2>/dev/null || echo unknown))."
+        error "The dashboard JS lint and tests need node >= 22.12 (found $(node --version 2>/dev/null || echo unknown))."
         return 1
     fi
 
-    info "Running dashboard JS tests (vitest)..."
     # npm ci wipes node_modules, so only run it when the lockfile is newer than the last install.
     # --ignore-scripts (also set in internal/web/frontend/.npmrc) keeps install
     # scripts from running on the developer's machine.
     if [[ "$frontend/package-lock.json" -nt "$frontend/node_modules/.package-lock.json" ]]; then
         npm --prefix "$frontend" ci --ignore-scripts
     fi
+
+    info "Running dashboard JS lint (biome)..."
+    npm --prefix "$frontend" run lint
+
+    info "Running dashboard JS tests (vitest)..."
     npm --prefix "$frontend" test
 }
 

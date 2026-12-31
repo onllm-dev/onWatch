@@ -11,7 +11,10 @@ await import('../legacy.js');
 const { setupProviderSelector } = globalThis;
 
 function nav(current = 'codex') {
-  const option = (p, label) => `<a class="provider-tab${p === current ? ' active' : ''}" id="provider-option-${p}"
+  const option = (
+    p,
+    label,
+  ) => `<a class="provider-tab${p === current ? ' active' : ''}" id="provider-option-${p}"
       href="/?provider=${p}" data-provider="${p}" role="option" aria-selected="${p === current}">
       <span class="provider-tab-label">${label}</span></a>`;
   document.body.innerHTML = `
@@ -133,7 +136,9 @@ describe('dashboard header markup', () => {
     expect(header).toContain('id="provider-tabs"');
     expect(header).toMatch(/id="provider-switcher-trigger"[^>]*aria-expanded="false"/);
     expect(header).toMatch(/id="provider-switcher-panel" role="dialog"[^>]*hidden/);
-    expect(header).toMatch(/<a class="provider-tab [^"]*" id="provider-option-\{\{\.\}\}" href="\{\{\$\.BasePath\}\}\/\?provider=\{\{\.\}\}"/);
+    expect(header).toMatch(
+      /<a class="provider-tab [^"]*" id="provider-option-\{\{\.\}\}" href="\{\{\$\.BasePath\}\}\/\?provider=\{\{\.\}\}"/,
+    );
     expect(header).toContain('data-default-provider="{{index .Providers 0}}"');
   });
 
@@ -146,9 +151,16 @@ describe('dashboard header markup', () => {
     expect(accounts).toBeGreaterThan(switcher);
     expect(all).toBeGreaterThan(accounts);
     // With a single provider there is no nav, but the pickers still render.
-    expect(header.slice(header.indexOf('</nav>'))).toMatch(/\{\{else\}\}\s*\{\{template "header-accounts" \.\}\}\s*\{\{end\}\}/);
+    expect(header.slice(header.indexOf('</nav>'))).toMatch(
+      /\{\{else\}\}\s*\{\{template "header-accounts" \.\}\}\s*\{\{end\}\}/,
+    );
     const define = html.slice(html.indexOf('{{define "header-accounts"}}'));
-    for (const id of ['codex-profile-dropdown', 'minimax-profile-dropdown', 'anthropic-profile-dropdown', 'alibaba-profile-dropdown']) {
+    for (const id of [
+      'codex-profile-dropdown',
+      'minimax-profile-dropdown',
+      'anthropic-profile-dropdown',
+      'alibaba-profile-dropdown',
+    ]) {
       expect(define).toContain(`id="${id}"`);
     }
   });

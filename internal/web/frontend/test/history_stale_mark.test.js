@@ -4,13 +4,13 @@
 // the mark.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  State,
   chartControls,
   chartStaleMark,
   existingChart,
   fetchHistory,
   quietWarnings,
   resetDashboard,
+  State,
   stubFetch,
 } from './dashboard.js';
 

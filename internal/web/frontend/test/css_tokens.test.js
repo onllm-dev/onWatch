@@ -41,11 +41,12 @@ function themeBlock(selector) {
 
 function tokenValue(block, name) {
   const m = block.match(new RegExp(`${name}:\\s*(#[0-9A-Fa-f]{6})`));
-  return m && m[1];
+  return m?.[1];
 }
 
 function luminance(hex) {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+  const [r, g, b] = [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
     .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
@@ -94,14 +95,18 @@ describe('aliased notification tokens', () => {
     expect(rule('.notification-dropdown')).toMatch(/background:\s*var\(--surface-card\)/);
     expect(rule('.notification-item:hover')).toMatch(/background:\s*var\(--surface-hover\)/);
     for (const block of [light, dark]) {
-      expect(contrast(aliasValue('--surface-hover', block), tokenValue(block, '--surface-card'))).toBeGreaterThanOrEqual(1.1);
+      expect(
+        contrast(aliasValue('--surface-hover', block), tokenValue(block, '--surface-card')),
+      ).toBeGreaterThanOrEqual(1.1);
     }
   });
 
   it('draws the warning icon at 3:1 or more (non-text minimum) in both themes', () => {
     expect(rule('.notification-icon.warning')).toMatch(/color:\s*var\(--accent-amber\)/);
     for (const block of [light, dark]) {
-      expect(contrast(aliasValue('--accent-amber', block), tokenValue(block, '--surface-card'))).toBeGreaterThanOrEqual(3);
+      expect(
+        contrast(aliasValue('--accent-amber', block), tokenValue(block, '--surface-card')),
+      ).toBeGreaterThanOrEqual(3);
     }
   });
 });
@@ -121,16 +126,22 @@ describe('card entrance', () => {
     for (const selector of ['.quota-card', '.account-overview-card']) {
       expect(rule(selector)).not.toMatch(/opacity:\s*0/);
     }
-    expect(css).toMatch(/\.quota-card,\s*\.account-overview-card\s*\{\s*animation:\s*cardEntrance\s[^;]*\bbackwards;/);
+    expect(css).toMatch(
+      /\.quota-card,\s*\.account-overview-card\s*\{\s*animation:\s*cardEntrance\s[^;]*\bbackwards;/,
+    );
   });
 
   it('stops replaying once the first cards have entered', () => {
-    expect(css).toMatch(/\.cards-settled \.quota-card,\s*\.cards-settled \.account-overview-card\s*\{\s*animation:\s*none;/);
+    expect(css).toMatch(
+      /\.cards-settled \.quota-card,\s*\.cards-settled \.account-overview-card\s*\{\s*animation:\s*none;/,
+    );
   });
 
   it('does not animate cards for reduced motion', () => {
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
-    expect(reduced).toMatch(/\.quota-card, \.account-overview-card,[^{]*\{\s*opacity:\s*1;\s*animation:\s*none;/);
+    expect(reduced).toMatch(
+      /\.quota-card, \.account-overview-card,[^{]*\{\s*opacity:\s*1;\s*animation:\s*none;/,
+    );
   });
 });
 
@@ -172,11 +183,14 @@ describe('filled accent controls', () => {
 
   it('states the ratios it actually computes to in the token comment', () => {
     const coral = rule('.footer-update-btn').match(/var\(--accent-coral, (#[0-9A-Fa-f]{6})\)/)[1];
-    const actual = [tokenValue(dark, '--accent-teal'), tokenValue(light, '--accent-teal'), coral]
-      .map((bg) => `${contrast(onAccent, bg).toFixed(1)}:1`);
+    const actual = [tokenValue(dark, '--accent-teal'), tokenValue(light, '--accent-teal'), coral].map(
+      (bg) => `${contrast(onAccent, bg).toFixed(1)}:1`,
+    );
     const comment = light.slice(0, light.indexOf('--text-on-accent:'));
-    const stated = comment.slice(comment.lastIndexOf('/*')).match(/\((\d+\.\d:1), (\d+\.\d:1), (\d+\.\d:1)\)/);
-    expect(stated && stated.slice(1)).toEqual(actual);
+    const stated = comment
+      .slice(comment.lastIndexOf('/*'))
+      .match(/\((\d+\.\d:1), (\d+\.\d:1), (\d+\.\d:1)\)/);
+    expect(stated?.slice(1)).toEqual(actual);
   });
 
   it('uses that foreground on every filled teal control', () => {
@@ -198,12 +212,27 @@ describe('filled accent controls', () => {
 // token (plain teal or status hues fail 4.5:1 on light surfaces).
 describe('WCAG AA gate', () => {
   const themes = { light: themeBlock(':root'), dark: themeBlock('[data-theme="dark"]') };
-  const surfaces = ['--surface-page', '--surface-card', '--surface-card-alt', '--surface-raised', '--surface-inset'];
+  const surfaces = [
+    '--surface-page',
+    '--surface-card',
+    '--surface-card-alt',
+    '--surface-raised',
+    '--surface-inset',
+  ];
   const textTokens = [
-    '--text-primary', '--text-secondary', '--text-muted', '--accent-teal-ink',
-    '--accent-teal-text', '--accent-peach-text', '--accent-blue-text', '--accent-anthropic-text',
-    '--status-healthy-text', '--status-warning-text', '--status-danger-text',
-    '--status-critical-text', '--status-info-text',
+    '--text-primary',
+    '--text-secondary',
+    '--text-muted',
+    '--accent-teal-ink',
+    '--accent-teal-text',
+    '--accent-peach-text',
+    '--accent-blue-text',
+    '--accent-anthropic-text',
+    '--status-healthy-text',
+    '--status-warning-text',
+    '--status-danger-text',
+    '--status-critical-text',
+    '--status-info-text',
   ];
 
   for (const [name, block] of Object.entries(themes)) {
@@ -220,14 +249,21 @@ describe('WCAG AA gate', () => {
   }
 
   it('never colors text with a fill-only token', () => {
-    const fillOnly = /(?:^|[\s;{])color:\s*var\(--(?:accent-teal|accent-red|accent-peach|accent-blue|accent-anthropic|status-(?:healthy|warning|danger|critical|info))\)/gm;
+    const fillOnly =
+      /(?:^|[\s;{])color:\s*var\(--(?:accent-teal|accent-red|accent-peach|accent-blue|accent-anthropic|status-(?:healthy|warning|danger|critical|info))\)/gm;
     expect(css.match(fillOnly) || []).toEqual([]);
   });
 
   it('sizes text only through the five type roles', () => {
     expect(css.match(/font-size:\s*[0-9.]+px/g) || []).toEqual([]);
     const roles = new Set([...css.matchAll(/font-size:\s*var\((--[a-z-]+)\)/g)].map((m) => m[1]));
-    expect([...roles].sort()).toEqual(['--text-body', '--text-caption', '--text-headline', '--text-label', '--text-section']);
+    expect([...roles].sort()).toEqual([
+      '--text-body',
+      '--text-caption',
+      '--text-headline',
+      '--text-label',
+      '--text-section',
+    ]);
   });
 });
 

@@ -1,0 +1,15 @@
+# Editors and Biome keep one style for the dashboard JS: these settings are
+# repeated in internal/web/frontend/biome.jsonc because a Biome run from that
+# folder cannot see this file, and editors read this one. The Go files keep
+# gofmt's tabs, which they set themselves; nothing here reaches them.
+#
+# legacy.js is not formatted yet (see internal/web/frontend/biome.jsonc), but its
+# style is this one - 2 spaces, LF - apart from a few tab-indented lines.
+root = true
+
+[internal/web/frontend/**.{js,mjs}]
+indent_style = space
+indent_size = 2
+end_of_line = lf
+charset = utf-8
+insert_final_newline = true

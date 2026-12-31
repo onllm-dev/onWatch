@@ -115,7 +115,13 @@ describe('dashboard output escaping', () => {
     const el = container('codex-account');
     renderCodexQuotaCardsForAccount(
       [{ name: 'five_hour', displayName: 'Five', status: 'healthy', utilization: 1 }],
-      el, ATTR_PAYLOAD, 'plus', ATTR_PAYLOAD, null, null, null,
+      el,
+      ATTR_PAYLOAD,
+      'plus',
+      ATTR_PAYLOAD,
+      null,
+      null,
+      null,
     );
     const card = el.querySelector('.quota-card');
     expect(card.hasAttribute('onmouseover')).toBe(false);
@@ -125,14 +131,22 @@ describe('dashboard output escaping', () => {
 
   it('escapes insight text', () => {
     const el = container('insights');
-    el.innerHTML = buildInsightCardsHTML([{ title: PAYLOAD, metric: PAYLOAD, sublabel: PAYLOAD, description: PAYLOAD, severity: 'info' }]);
+    el.innerHTML = buildInsightCardsHTML([
+      { title: PAYLOAD, metric: PAYLOAD, sublabel: PAYLOAD, description: PAYLOAD, severity: 'info' },
+    ]);
     expect(el.querySelector('img')).toBeNull();
     expect(el.querySelector('.insight-card-title').textContent).toBe(PAYLOAD);
     expect(el.querySelector('.insight-card-desc').textContent).toBe(PAYLOAD);
   });
 
   it('escapes quota names and cycle ids in the cycles and overview tables', () => {
-    const row = { cycleId: PAYLOAD, cycleStart: AT, cycleEnd: AT, totalDelta: 1, crossQuotas: [{ name: PAYLOAD, percent: 10, delta: 0 }] };
+    const row = {
+      cycleId: PAYLOAD,
+      cycleStart: AT,
+      cycleEnd: AT,
+      totalDelta: 1,
+      crossQuotas: [{ name: PAYLOAD, percent: 10, delta: 0 }],
+    };
     showProvider('anthropic');
     tableElements();
     Object.assign(State, {
@@ -173,7 +187,9 @@ describe('dashboard output escaping', () => {
 describe('insight cards', () => {
   function renderCard() {
     const el = container('insights-cards');
-    renderInsightCards(el, [{ title: 'Usage', metric: '42%', description: 'Details', key: 'usage', severity: 'info' }]);
+    renderInsightCards(el, [
+      { title: 'Usage', metric: '42%', description: 'Details', key: 'usage', severity: 'info' },
+    ]);
     return el.querySelector('.insight-card');
   }
 
@@ -207,16 +223,25 @@ describe('insight cards', () => {
 
   it('does not toggle the card when the hide button is used', () => {
     // Hiding saves the preference through the API.
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({}) })),
+    );
     const card = renderCard();
     card.querySelector('.insight-eye-btn').click();
     expect(card.classList.contains('expanded')).toBe(false);
   });
 
-  const many = (n) => Array.from({ length: n }, (_, i) => ({
-    title: `Insight ${i + 1}`, metric: `${i}%`, description: 'd', key: `k${i}`, severity: 'info',
-  }));
-  const visible = (el) => [...el.querySelectorAll('.insight-card')].filter(c => c.getAttribute('data-overflow') !== 'hidden');
+  const many = (n) =>
+    Array.from({ length: n }, (_, i) => ({
+      title: `Insight ${i + 1}`,
+      metric: `${i}%`,
+      description: 'd',
+      key: `k${i}`,
+      severity: 'info',
+    }));
+  const visible = (el) =>
+    [...el.querySelectorAll('.insight-card')].filter((c) => c.getAttribute('data-overflow') !== 'hidden');
 
   it('shows six insights and puts the rest behind a labelled disclosure', () => {
     const el = container('insights-cards');
@@ -286,7 +311,10 @@ describe('insights range buttons', () => {
 
 describe('MiniMax logging history', () => {
   function stubFetch(ok, body = {}) {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok, status: ok ? 200 : 500, json: async () => body })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok, status: ok ? 200 : 500, json: async () => body })),
+    );
   }
 
   function prepare() {
@@ -325,7 +353,12 @@ describe('MiniMax logging history', () => {
 
   it('keeps the last rows of the same account when a refresh fails', async () => {
     prepare();
-    stubFetch(true, { logs: [{ id: 7, capturedAt: AT, crossQuotas: [{ name: 'wkly_Coding', value: 1, limit: 10, percent: 10 }] }], quotaNames: ['wkly_Coding'] });
+    stubFetch(true, {
+      logs: [
+        { id: 7, capturedAt: AT, crossQuotas: [{ name: 'wkly_Coding', value: 1, limit: 10, percent: 10 }] },
+      ],
+      quotaNames: ['wkly_Coding'],
+    });
     await fetchCycles();
     expect(document.getElementById('cycles-thead').textContent).toContain('Weekly Coding');
 
@@ -400,31 +433,48 @@ describe('charts', () => {
 
 describe('settings', () => {
   it('lists only the Codex profiles that still exist', async () => {
-    document.body.innerHTML = '<div id="provider-settings-modal" hidden><h2 id="provider-settings-title"></h2><div id="provider-settings-body"></div></div>';
-    vi.stubGlobal('fetch', vi.fn(async (url) => ({
-      ok: true,
-      json: async () => (String(url).includes('/api/codex/profiles')
-        ? { profiles: [{ id: 1, name: 'personal' }, { id: 2, name: 'work', deletedAt: AT }] }
-        : {}),
-    })));
+    document.body.innerHTML =
+      '<div id="provider-settings-modal" hidden><h2 id="provider-settings-title"></h2><div id="provider-settings-body"></div></div>';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => ({
+        ok: true,
+        json: async () =>
+          String(url).includes('/api/codex/profiles')
+            ? {
+                profiles: [
+                  { id: 1, name: 'personal' },
+                  { id: 2, name: 'work', deletedAt: AT },
+                ],
+              }
+            : {},
+      })),
+    );
     await openProviderSettingsModal('codex');
     const list = document.getElementById('codex-profiles-list');
     expect(list.textContent).toContain('personal');
     expect(list.textContent).not.toContain('work');
-    expect([...list.querySelectorAll('[data-action="delete"]')].map((b) => b.dataset.name)).toEqual(['personal']);
+    expect([...list.querySelectorAll('[data-action="delete"]')].map((b) => b.dataset.name)).toEqual([
+      'personal',
+    ]);
   });
 
   it('keeps the active settings tab highlighted while hovered in dark mode', () => {
     const css = readFileSync(resolve(process.cwd(), '../static/style.css'), 'utf8');
     // [data-theme="dark"] .settings-tab:hover outranks .settings-tab.active, so
     // the active tab needs its own dark hover rule.
-    expect(css).toMatch(/\[data-theme="dark"\] \.settings-tab\.active:hover\s*\{\s*background: var\(--surface-card\);/);
+    expect(css).toMatch(
+      /\[data-theme="dark"\] \.settings-tab\.active:hover\s*\{\s*background: var\(--surface-card\);/,
+    );
   });
 });
 
 describe('copy', () => {
   it('capitalizes the Grok and Kimi card label like the other providers', () => {
-    for (const [provider, render] of [['grok', renderGrokQuotaCards], ['kimi', renderKimiQuotaCards]]) {
+    for (const [provider, render] of [
+      ['grok', renderGrokQuotaCards],
+      ['kimi', renderKimiQuotaCards],
+    ]) {
       const el = container(`copy-${provider}`);
       render([{ name: 'weekly', utilization: 10 }], el.id);
       expect(el.querySelector('.usage-fraction').textContent).toBe('Utilization');
@@ -447,15 +497,35 @@ describe('All view waiting line', () => {
 
   it('groups a provider that has sent nothing, even with a title-only Getting Started insight', () => {
     expect(allViewEntryIsWaiting(empty)).toBe(true);
-    expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [], insights: [{ title: 'Getting Started', description: 'Keep onWatch running' }] } })).toBe(true);
+    expect(
+      allViewEntryIsWaiting({
+        ...empty,
+        insights: {
+          stats: [],
+          insights: [{ title: 'Getting Started', description: 'Keep onWatch running' }],
+        },
+      }),
+    ).toBe(true);
   });
 
   it('keeps a card for any data, including a stored balance with no quota cards', () => {
     expect(allViewEntryIsWaiting({ ...empty, hasSnapshot: true })).toBe(false);
     expect(allViewEntryIsWaiting({ ...empty, quotas: [{ name: 'five_hour' }] })).toBe(false);
-    expect(allViewEntryIsWaiting({ ...empty, historyRows: [{ capturedAt: '2026-12-06T00:00:00Z' }] })).toBe(false);
-    expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [{ label: 'Balance', value: '$4' }], insights: [] } })).toBe(false);
-    expect(allViewEntryIsWaiting({ ...empty, insights: { stats: [], insights: [{ title: 'Rate', metric: '2%/hr' }] } })).toBe(false);
+    expect(allViewEntryIsWaiting({ ...empty, historyRows: [{ capturedAt: '2026-12-06T00:00:00Z' }] })).toBe(
+      false,
+    );
+    expect(
+      allViewEntryIsWaiting({
+        ...empty,
+        insights: { stats: [{ label: 'Balance', value: '$4' }], insights: [] },
+      }),
+    ).toBe(false);
+    expect(
+      allViewEntryIsWaiting({
+        ...empty,
+        insights: { stats: [], insights: [{ title: 'Rate', metric: '2%/hr' }] },
+      }),
+    ).toBe(false);
     expect(allViewEntryIsWaiting({ ...empty, accountsGroup: [] })).toBe(false);
   });
 });
@@ -475,16 +545,19 @@ describe('Anthropic account picker', () => {
 
   it('lists every login as an option and labels the trigger with the selected one', () => {
     showProvider('anthropic');
-    document.body.insertAdjacentHTML('beforeend', `
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `
       <div id="anthropic-profile-dropdown" style="display:none">
         <button id="anthropic-profile-trigger"><span id="anthropic-profile-label">Account</span></button>
         <ul id="anthropic-profile-menu"></ul>
-      </div>`);
+      </div>`,
+    );
     State.anthropicAccounts = accounts;
     State.anthropicAccount = 9;
     populateAnthropicAccountMenu();
     const options = [...document.querySelectorAll('#anthropic-profile-menu [role="option"]')];
-    expect(options.map(o => o.textContent)).toEqual(['Ann (Pro)', 'Ann (Max 5x)']);
+    expect(options.map((o) => o.textContent)).toEqual(['Ann (Pro)', 'Ann (Max 5x)']);
     expect(options[1].getAttribute('aria-selected')).toBe('true');
     expect(document.getElementById('anthropic-profile-label').textContent).toBe('Ann (Max 5x)');
     expect(document.getElementById('anthropic-profile-dropdown').style.display).toBe('');
@@ -492,8 +565,11 @@ describe('Anthropic account picker', () => {
 
   it('stays hidden with a single login', () => {
     showProvider('anthropic');
-    document.body.insertAdjacentHTML('beforeend', `
-      <div id="anthropic-profile-dropdown" style="display:none"><ul id="anthropic-profile-menu"></ul></div>`);
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `
+      <div id="anthropic-profile-dropdown" style="display:none"><ul id="anthropic-profile-menu"></ul></div>`,
+    );
     State.anthropicAccounts = [accounts[0]];
     populateAnthropicAccountMenu();
     expect(document.getElementById('anthropic-profile-dropdown').style.display).toBe('none');
@@ -508,7 +584,10 @@ describe('Anthropic account picker', () => {
   });
 
   it('picks the session columns again for the next login', () => {
-    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise(() => {})),
+    );
     showProvider('anthropic');
     State.anthropicAccounts = accounts;
     State.anthropicAccount = 7;
@@ -526,7 +605,15 @@ describe('Anthropic account picker', () => {
     State.anthropicAccount = 7;
     State.currentRange = '24h';
     State.historyRequestSeq = 3;
-    State.chart = { renderKey: { provider: 'anthropic', account: 7, accountLabel: chartAccountLabel('anthropic'), range: '24h', lastSuccessAt: Date.now() } };
+    State.chart = {
+      renderKey: {
+        provider: 'anthropic',
+        account: 7,
+        accountLabel: chartAccountLabel('anthropic'),
+        range: '24h',
+        lastSuccessAt: Date.now(),
+      },
+    };
     State.anthropicAccount = 9;
     markHistoryFailureStale('anthropic', '24h', 3, 9);
     const reason = document.getElementById('chart-stale-dot').getAttribute('title');

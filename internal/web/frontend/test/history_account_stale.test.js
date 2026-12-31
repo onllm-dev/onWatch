@@ -5,7 +5,6 @@
 // obsolete and the chart stays unmarked under B.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  State,
   addElement,
   chartControls,
   chartStaleMark,
@@ -14,6 +13,7 @@ import {
   markHistoryFailureStale,
   quietWarnings,
   resetDashboard,
+  State,
   stubFetch,
 } from './dashboard.js';
 

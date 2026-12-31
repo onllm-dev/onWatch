@@ -12,7 +12,10 @@ let dropdown;
 
 beforeAll(() => {
   vi.useFakeTimers();
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ alerts: [] }) })));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ alerts: [] }) })),
+  );
   document.body.innerHTML = `
     <div class="notification-center">
       <button class="notification-bell" id="notification-bell" aria-expanded="false" aria-controls="notification-dropdown">bell</button>

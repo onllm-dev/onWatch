@@ -80,8 +80,8 @@ export function stubChart() {
   class FakeChart {
     constructor(canvas, config) {
       this.canvas = canvas;
-      this.data = (config && config.data) || { datasets: [] };
-      this.options = (config && config.options) || { scales: { x: {}, y: {} } };
+      this.data = config?.data || { datasets: [] };
+      this.options = config?.options || { scales: { x: {}, y: {} } };
       this.getDatasetMeta = vi.fn(() => ({}));
       this.update = vi.fn();
       this.destroy = vi.fn();
